@@ -69,6 +69,7 @@ async fn a_failure_aborting_a_registering_parent_in_its_round_inserts_no_child()
         "the failure and the registration",
     );
     assert_eq!(env.children_of(registrar_id).await, Vec::new());
+    assert_eq!(env.row_outputs(registrar_id).await, None);
     let expected = HashMap::from([
         (root_id, JobState::Failed),
         (registrar_id, JobState::Cancelled),
