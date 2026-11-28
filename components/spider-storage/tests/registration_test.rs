@@ -566,13 +566,20 @@ async fn a_duplicate_report_with_children_stores_nothing() -> anyhow::Result<()>
         JobState::BlockingOnChildren
     );
     let rows = env.child_rows(parent_id).await;
+    let [
+        ChildRow {
+            id: child_id,
+            ref compressed_serialized_task_graph,
+            ..
+        },
+    ] = rows[..]
+    else {
+        panic!("the parent's completion should insert one child, got {rows:?}");
+    };
     assert_eq!(
-        rows.iter()
-            .map(|row| row.compressed_serialized_task_graph.clone())
-            .collect::<Vec<_>>(),
-        vec![child_shape.child().compressed_serialized_task_graph]
+        *compressed_serialized_task_graph,
+        child_shape.child().compressed_serialized_task_graph
     );
-    let child_id = rows[0].id;
     env.drain_ready_tasks(&[(child_id, &child_shape)]).await;
     assert_eq!(
         env.run_task(child_id, 0, &value(0x42, 0)).await,

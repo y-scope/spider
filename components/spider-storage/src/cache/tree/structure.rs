@@ -246,8 +246,8 @@ impl TreeNode {
 
     /// # Returns
     ///
-    /// Whether an abort of the tree, by a root's cancel or by a failure under a blocking parent,
-    /// moves the job to its abort target (see [`Self::abort_target`]): whether it is
+    /// Whether an abort of the tree deactivates the job in its walk over the jobs that it has not
+    /// already planned to change (see `EventPlan::deactivate_rest`): whether it is
     /// [`JobState::Running`], [`JobState::BlockingOnChildren`] or [`JobState::CommitReady`].
     pub(super) const fn is_abortable(&self) -> bool {
         match self.state {
@@ -1221,12 +1221,13 @@ mod tests {
     #[test]
     fn a_propagated_failure_message_is_cut_to_the_maximum_number_of_characters()
     -> anyhow::Result<()> {
-        for (message_chars, propagated_chars) in [
-            (
-                MAX_PROPAGATED_MESSAGE_CHARS + 1,
-                MAX_PROPAGATED_MESSAGE_CHARS,
-            ),
-            (MAX_PROPAGATED_MESSAGE_CHARS, MAX_PROPAGATED_MESSAGE_CHARS),
+        const PREFIX: &str = "descendant job 2 failed: ";
+        let max_cause_chars = MAX_PROPAGATED_MESSAGE_CHARS - PREFIX.len();
+        let expected_propagated_message = format!("{PREFIX}{}", "é".repeat(max_cause_chars));
+        for message_chars in [
+            MAX_PROPAGATED_MESSAGE_CHARS + 1,
+            max_cause_chars + 1,
+            max_cause_chars,
         ] {
             let message = "é".repeat(message_chars);
             let plan = tree_with_children([2])
@@ -1236,8 +1237,6 @@ mod tests {
                 .iter()
                 .map(|update| update.error_message.as_deref())
                 .collect();
-            let expected_propagated_message =
-                format!("descendant job 2 failed: {}", "é".repeat(propagated_chars));
             assert_eq!(
                 messages,
                 [

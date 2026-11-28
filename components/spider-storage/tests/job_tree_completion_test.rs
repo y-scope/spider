@@ -30,15 +30,6 @@ use crate::runtime_infra::reached;
 use crate::runtime_infra::task_outputs;
 use crate::runtime_infra::value;
 
-/// The message of the first of two failures of one job's tasks.
-const FIRST_FAILURE: &str = "first failure";
-
-/// The message of the second of two failures of one job's tasks.
-const SECOND_FAILURE: &str = "second failure";
-
-/// The message of a straggler's failure.
-const STRAGGLER_FAILURE: &str = "straggler failure";
-
 /// How the last reports of sibling jobs land in rounds.
 #[derive(Clone, Copy, Debug, EnumIter)]
 enum SiblingRounds {
@@ -312,6 +303,9 @@ struct TwoFailureTree {
 }
 
 impl TwoFailureTree {
+    /// The message of the first of the two failures of the two-task job's tasks.
+    const FIRST_FAILURE: &str = "first failure";
+
     /// Starts a tree whose two-task job is `failing_job`.
     ///
     /// # Returns
@@ -1237,7 +1231,8 @@ impl TestEnv {
         probes.assert_rounds(num_rounds, 1, &what);
         probes.assert_transitions(&job_ids.iter().map(|job_id| (*job_id, 1)).collect(), &what);
 
-        let mut expected_errors = HashMap::from([(job_id, FIRST_FAILURE.to_owned())]);
+        let mut expected_errors =
+            HashMap::from([(job_id, TwoFailureTree::FIRST_FAILURE.to_owned())]);
         let mut expected_states = HashMap::from([(job_id, JobState::Failed)]);
         if let TwoFailureShape::Leaf {
             middle_id,
@@ -1247,7 +1242,10 @@ impl TestEnv {
             for ancestor_id in [tree.root_id, middle_id] {
                 expected_errors.insert(
                     ancestor_id,
-                    format!("descendant job {job_id} failed: {FIRST_FAILURE}"),
+                    format!(
+                        "descendant job {job_id} failed: {}",
+                        TwoFailureTree::FIRST_FAILURE
+                    ),
                 );
                 expected_states.insert(ancestor_id, JobState::Failed);
             }
@@ -1284,9 +1282,15 @@ impl TestEnv {
         second_failure: SecondFailure,
         task_instance_ids: [TaskInstanceId; 2],
     ) -> (JobResult, JobResult) {
+        const SECOND_FAILURE: &str = "second failure";
         let job_id = tree.job_id;
         let [first_instance_id, second_instance_id] = task_instance_ids;
-        let first = self.task_failure(job_id, TaskId::Index(0), first_instance_id, FIRST_FAILURE);
+        let first = self.task_failure(
+            job_id,
+            TaskId::Index(0),
+            first_instance_id,
+            TwoFailureTree::FIRST_FAILURE,
+        );
         let second =
             self.task_failure(job_id, TaskId::Index(1), second_instance_id, SECOND_FAILURE);
         let (point, filter) = match second_failure {
@@ -1387,10 +1391,7 @@ impl TestEnv {
     ///
     /// # Panics
     ///
-    /// Panics if:
-    ///
-    /// * The straggler isn't answered within [`HOOK_TIMEOUT`] while the success is paused.
-    /// * A row or the cached root isn't in its state while the success is written but not applied.
+    /// Panics if the straggler isn't answered within [`HOOK_TIMEOUT`] while the success is paused.
     async fn succeed_then_fail(
         &self,
         case: &StragglerCase,
@@ -1398,6 +1399,7 @@ impl TestEnv {
         winner_value: &[u8],
         what: &str,
     ) -> (JobResult, JobResult) {
+        const STRAGGLER_FAILURE: &str = "straggler failure";
         let success = self.task_success(
             case.tree.job_id(),
             0,
@@ -1422,28 +1424,51 @@ impl TestEnv {
         let pause_hook = self.pause(point, HookFilter::job(case.tree.job_id()));
         let success_join_handle = tokio::spawn(success);
         reached(&pause_hook, 1).await;
-        if matches!(window, StragglerWindow::InFlight) {
-            assert_eq!(
-                self.row_state(case.tree.job_id()).await,
-                JobState::Succeeded,
-                "{what}: the row while the success is written but not applied"
-            );
-            if case.tree.job_id() == case.tree.root_id() {
-                assert_eq!(
-                    self.service
-                        .get_job_state(case.tree.job_id())
-                        .await
-                        .expect("the root's state should be readable"),
-                    JobState::Running,
-                    "{what}: the cached root while the success is written but not applied"
-                );
-            }
+        let is_in_flight = matches!(window, StragglerWindow::InFlight);
+        if is_in_flight {
+            self.assert_success_written_but_not_applied(
+                case,
+                &format!("{what}, before the straggler"),
+            )
+            .await;
         }
         let failure = tokio::time::timeout(HOOK_TIMEOUT, failure)
             .await
             .expect("the straggler should be answered while the success is paused");
+        if is_in_flight {
+            self.assert_success_written_but_not_applied(
+                case,
+                &format!("{what}, after the straggler"),
+            )
+            .await;
+        }
         pause_hook.release();
         (join(success_join_handle).await, failure)
+    }
+
+    /// Asserts that the success of `case`'s job is written but not applied: the job's row is
+    /// [`JobState::Succeeded`], and if the job is the root, the cached root is still
+    /// [`JobState::Running`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the root's state read fails, or if an assertion fails.
+    async fn assert_success_written_but_not_applied(&self, case: &StragglerCase, what: &str) {
+        assert_eq!(
+            self.row_state(case.tree.job_id()).await,
+            JobState::Succeeded,
+            "{what}: the row while the success is written but not applied"
+        );
+        if case.tree.job_id() == case.tree.root_id() {
+            assert_eq!(
+                self.service
+                    .get_job_state(case.tree.job_id())
+                    .await
+                    .expect("the root's state should be readable"),
+                JobState::Running,
+                "{what}: the cached root while the success is written but not applied"
+            );
+        }
     }
 
     /// Runs the rest of `case`'s tree to success and asserts the job's outputs: `winner_value` from
@@ -1488,8 +1513,8 @@ impl TestEnv {
             }
         }
         assert_eq!(
-            self.row_outputs(case.tree.job_id()).await,
-            Some(expected_outputs.clone()),
+            self.row_outputs(case.tree.job_id()).await.as_ref(),
+            Some(&expected_outputs),
             "{what}: the job's outputs"
         );
         if case.tree.job_id() == case.tree.root_id() {
