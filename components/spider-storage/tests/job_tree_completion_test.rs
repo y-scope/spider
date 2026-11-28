@@ -1387,10 +1387,7 @@ impl TestEnv {
     ///
     /// # Panics
     ///
-    /// Panics if:
-    ///
-    /// * The straggler isn't answered within [`HOOK_TIMEOUT`] while the success is paused.
-    /// * A row or the cached root isn't in its state while the success is written but not applied.
+    /// Panics if the straggler isn't answered within [`HOOK_TIMEOUT`] while the success is paused.
     async fn succeed_then_fail(
         &self,
         case: &StragglerCase,
@@ -1422,28 +1419,51 @@ impl TestEnv {
         let pause_hook = self.pause(point, HookFilter::job(case.tree.job_id()));
         let success_join_handle = tokio::spawn(success);
         reached(&pause_hook, 1).await;
-        if matches!(window, StragglerWindow::InFlight) {
-            assert_eq!(
-                self.row_state(case.tree.job_id()).await,
-                JobState::Succeeded,
-                "{what}: the row while the success is written but not applied"
-            );
-            if case.tree.job_id() == case.tree.root_id() {
-                assert_eq!(
-                    self.service
-                        .get_job_state(case.tree.job_id())
-                        .await
-                        .expect("the root's state should be readable"),
-                    JobState::Running,
-                    "{what}: the cached root while the success is written but not applied"
-                );
-            }
+        let is_in_flight = matches!(window, StragglerWindow::InFlight);
+        if is_in_flight {
+            self.assert_success_written_but_not_applied(
+                case,
+                &format!("{what}, before the straggler"),
+            )
+            .await;
         }
         let failure = tokio::time::timeout(HOOK_TIMEOUT, failure)
             .await
             .expect("the straggler should be answered while the success is paused");
+        if is_in_flight {
+            self.assert_success_written_but_not_applied(
+                case,
+                &format!("{what}, after the straggler"),
+            )
+            .await;
+        }
         pause_hook.release();
         (join(success_join_handle).await, failure)
+    }
+
+    /// Asserts that the success of `case`'s job is written but not applied: the job's row is
+    /// [`JobState::Succeeded`], and if the job is the root, the cached root is still
+    /// [`JobState::Running`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the root's state read fails, or if an assertion fails.
+    async fn assert_success_written_but_not_applied(&self, case: &StragglerCase, what: &str) {
+        assert_eq!(
+            self.row_state(case.tree.job_id()).await,
+            JobState::Succeeded,
+            "{what}: the row while the success is written but not applied"
+        );
+        if case.tree.job_id() == case.tree.root_id() {
+            assert_eq!(
+                self.service
+                    .get_job_state(case.tree.job_id())
+                    .await
+                    .expect("the root's state should be readable"),
+                JobState::Running,
+                "{what}: the cached root while the success is written but not applied"
+            );
+        }
     }
 
     /// Runs the rest of `case`'s tree to success and asserts the job's outputs: `winner_value` from
