@@ -578,11 +578,7 @@ mod tests {
                     "descendant job {failing_child_id} failed: {expected_message}"
                 )),
             ),
-            (
-                failing_child_id,
-                JobState::Failed,
-                Some(expected_message.clone()),
-            ),
+            (failing_child_id, JobState::Failed, Some(expected_message)),
             (aborted_child_id, JobState::Cancelled, None),
         ] {
             assert_eq!(

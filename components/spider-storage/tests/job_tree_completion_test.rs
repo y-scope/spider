@@ -1513,8 +1513,8 @@ impl TestEnv {
             }
         }
         assert_eq!(
-            self.row_outputs(case.tree.job_id()).await,
-            Some(expected_outputs.clone()),
+            self.row_outputs(case.tree.job_id()).await.as_ref(),
+            Some(&expected_outputs),
             "{what}: the job's outputs"
         );
         if case.tree.job_id() == case.tree.root_id() {
