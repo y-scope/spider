@@ -574,8 +574,8 @@ impl EventPlan {
     ///     [`Overlay::blocking_parent`]), as it has for every non-root [`JobState::CleanupReady`]
     ///     job.
     /// * Otherwise, every ancestor moves from [`JobState::BlockingOnChildren`] to
-    ///   [`JobState::Failed`] with the message `descendant job {job_id} failed: {message}`, where
-    ///   `message` is cut to [`MAX_PROPAGATED_MESSAGE_CHARS`] characters.
+    ///   [`JobState::Failed`] with the message `descendant job {job_id} failed: {message}`, cut to
+    ///   [`MAX_PROPAGATED_MESSAGE_CHARS`] characters.
     /// * Then, every other abortable job of the tree is deactivated (see
     ///   [`Self::deactivate_rest`]).
     ///
@@ -605,10 +605,10 @@ impl EventPlan {
             // has for every cleanup failure.
             return Ok(event_plan);
         };
-        let propagated_message = format!(
-            "descendant job {job_id} failed: {}",
-            truncate_chars(message, MAX_PROPAGATED_MESSAGE_CHARS)
-        );
+        let mut propagated_message = format!("descendant job {job_id} failed: {message}");
+        let propagated_message_len =
+            truncate_chars(&propagated_message, MAX_PROPAGATED_MESSAGE_CHARS).len();
+        propagated_message.truncate(propagated_message_len);
         // The climb ends only at the root: every ancestor of a job under a blocking parent blocks
         // on its children too, so an ancestor in any other state, or a missing one, is a broken
         // invariant.

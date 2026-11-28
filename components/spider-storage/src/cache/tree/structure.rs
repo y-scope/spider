@@ -1221,12 +1221,13 @@ mod tests {
     #[test]
     fn a_propagated_failure_message_is_cut_to_the_maximum_number_of_characters()
     -> anyhow::Result<()> {
-        for (message_chars, propagated_chars) in [
-            (
-                MAX_PROPAGATED_MESSAGE_CHARS + 1,
-                MAX_PROPAGATED_MESSAGE_CHARS,
-            ),
-            (MAX_PROPAGATED_MESSAGE_CHARS, MAX_PROPAGATED_MESSAGE_CHARS),
+        const PREFIX: &str = "descendant job 2 failed: ";
+        let max_cause_chars = MAX_PROPAGATED_MESSAGE_CHARS - PREFIX.len();
+        let expected_propagated_message = format!("{PREFIX}{}", "é".repeat(max_cause_chars));
+        for message_chars in [
+            MAX_PROPAGATED_MESSAGE_CHARS + 1,
+            max_cause_chars + 1,
+            max_cause_chars,
         ] {
             let message = "é".repeat(message_chars);
             let plan = tree_with_children([2])
@@ -1236,8 +1237,6 @@ mod tests {
                 .iter()
                 .map(|update| update.error_message.as_deref())
                 .collect();
-            let expected_propagated_message =
-                format!("descendant job 2 failed: {}", "é".repeat(propagated_chars));
             assert_eq!(
                 messages,
                 [

@@ -44,8 +44,8 @@ pub const MAX_JOB_CHILDREN_SIZE: u64 = 16 * 1024 * 1024;
 /// The maximum depth of a job in its tree. A root is at depth 0.
 pub const MAX_DEPTH: u32 = 8;
 
-/// The maximum number of characters of a failed job's message that is repeated in the failure
-/// message of each ancestor that the failure fails. A longer message is cut to this many
+/// The maximum number of characters of the failure message stored for each ancestor that a failure
+/// fails, which names the failed job and repeats its message. A longer message is cut to this many
 /// characters.
 pub(crate) const MAX_PROPAGATED_MESSAGE_CHARS: usize = 1024;
 
@@ -58,7 +58,6 @@ const _: () = assert!(
 );
 
 const _: () = assert!(
-    MAX_PROPAGATED_MESSAGE_CHARS < MAX_ERROR_MESSAGE_CHARS / 2,
-    "a propagated failure message, with the prefix naming the failed job, should fit in a stored \
-     failure message without being cut again"
+    MAX_PROPAGATED_MESSAGE_CHARS <= MAX_ERROR_MESSAGE_CHARS,
+    "a propagated failure message should fit in a stored failure message without being cut again"
 );
