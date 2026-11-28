@@ -36,6 +36,7 @@ use crate::cache::tree::planner::Admission;
 use crate::cache::tree::test_utils::ROOT_ID;
 use crate::limits::MAX_EVENTS_PER_ROUND;
 use crate::limits::MAX_JOB_CHILDREN_SIZE;
+use crate::limits::MAX_PROPAGATED_MESSAGE_CHARS;
 use crate::limits::MAX_ROUND_PAYLOAD;
 use crate::state::test_utils::create_test_prepared_child;
 use crate::state::test_utils::create_test_prepared_child_of_size;
@@ -1200,7 +1201,11 @@ impl ExpectedFailure {
             row.state,
             row.error
         );
-        let chain_message = format!("descendant job {} failed: {}", self.job_id, self.message);
+        let chain_message: String =
+            format!("descendant job {} failed: {}", self.job_id, self.message)
+                .chars()
+                .take(MAX_PROPAGATED_MESSAGE_CHARS)
+                .collect();
         for ancestor_id in &self.chain {
             let ancestor = model.row(*ancestor_id);
             ensure!(
