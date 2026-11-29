@@ -1814,6 +1814,11 @@ mod tests {
             !is_pending(pin!(jcb.inner.job_execution_state.write()).as_mut()).await,
             "a waiting report should hold no lock of the job"
         );
+        let waiter_tcb = task_control_block(&jcb, 1).await;
+        assert!(
+            !is_pending(pin!(waiter_tcb.child_reservations_usage()).as_mut()).await,
+            "a waiting report should hold no lock of its task"
+        );
         assert_eq!(
             tcb.child_reservations_usage().await,
             (ChildJobUsage::default(), AT_LIMITS)
@@ -1831,6 +1836,74 @@ mod tests {
                     count: 1,
                     size: create_test_child_submission(1).size(),
                 },
+                ChildJobUsage::default()
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_report_that_wakes_to_no_room_waits_again_until_the_room_is_released()
+    -> anyhow::Result<()> {
+        const COMMITTER_ID: TaskInstanceId = 1;
+        const DROPPER_ID: TaskInstanceId = 2;
+        const WAITER_ID: TaskInstanceId = 3;
+
+        let (jcb, _receivers) = create_test_jcb_with_independent_tasks(JOB_ID, 3).await;
+        jcb.apply_tree_state(JobState::Ready, JobState::Running)
+            .await?;
+        let committer_tcb = task_control_block(&jcb, 0).await;
+        committer_tcb.register_task_instance(COMMITTER_ID).await?;
+        let dropper_tcb = task_control_block(&jcb, 1).await;
+        dropper_tcb.register_task_instance(DROPPER_ID).await?;
+        task_control_block(&jcb, 2)
+            .await
+            .register_task_instance(WAITER_ID)
+            .await?;
+        let child_size = create_test_child_submission(1).size();
+        let committed = ChildJobUsage {
+            count: 1,
+            size: MAX_JOB_CHILDREN_SIZE - child_size,
+        };
+        let Reservation::Reserved(to_commit) = committer_tcb
+            .reserve_children(COMMITTER_ID, 1, committed)
+            .await?
+        else {
+            panic!("the first report should reserve room for its children");
+        };
+        let Reservation::Reserved(to_drop) = dropper_tcb.reserve_children(DROPPER_ID, 1, ONE).await?
+        else {
+            panic!("the second report should reserve room for its children");
+        };
+
+        let mut waiter = pin!(jcb.succeed_task_instance(
+            WAITER_ID,
+            2,
+            create_test_checked_report(vec![vec![0u8; 4]], vec![create_test_child_submission(1)]),
+        ));
+        assert!(
+            is_pending(waiter.as_mut()).await,
+            "the report should wait for the room of the reports in flight"
+        );
+        to_commit.commit()?;
+        assert!(
+            is_pending(waiter.as_mut()).await,
+            "the report should wait again for the room that the second report holds"
+        );
+
+        drop(to_drop);
+        assert_eq!(
+            tokio::time::timeout(WAIT_TIMEOUT, waiter).await??,
+            JobState::Running
+        );
+        assert_eq!(
+            committer_tcb.child_reservations_usage().await,
+            (
+                committed
+                    + ChildJobUsage {
+                        count: 1,
+                        size: child_size,
+                    },
                 ChildJobUsage::default()
             )
         );
