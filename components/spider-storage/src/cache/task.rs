@@ -493,8 +493,11 @@ impl SharedTaskControlBlock {
         error_message: String,
     ) -> Result<TaskState, CacheError> {
         let mut tcb = self.inner.lock().await;
+        let is_in_pool = tcb.base.instance_pool.contains(instance_id);
         let result = tcb.base.fail_task_instance(instance_id, error_message);
-        tcb.child_reservations.abandon(instance_id);
+        if is_in_pool {
+            tcb.child_reservations.abandon(instance_id);
+        }
         drop(tcb);
         result
     }
@@ -507,7 +510,9 @@ impl SharedTaskControlBlock {
     pub async fn force_remove_task_instance(&self, instance_id: TaskInstanceId) -> bool {
         let mut tcb = self.inner.lock().await;
         let existed = tcb.base.force_remove_task_instance(instance_id);
-        tcb.child_reservations.abandon(instance_id);
+        if existed {
+            tcb.child_reservations.abandon(instance_id);
+        }
         drop(tcb);
         existed
     }
@@ -784,8 +789,11 @@ impl SharedTaskControlBlock {
                 actual: task_outputs.len(),
             });
         }
+        let is_in_pool = tcb.base.instance_pool.contains(instance_id);
         if let Err(error) = tcb.base.succeed_task_instance(instance_id) {
-            tcb.child_reservations.abandon(instance_id);
+            if is_in_pool {
+                tcb.child_reservations.abandon(instance_id);
+            }
             return Err(error);
         }
 
@@ -2507,6 +2515,30 @@ mod tests {
             );
             drop(reservation);
         }
+
+        let instance_id = next_instance_id();
+        tcb.register_task_instance(instance_id).await?;
+        let Reservation::Reserved(reservation) = tcb.reserve_children(instance_id, 1, ONE).await?
+        else {
+            panic!("the report should reserve room for its children");
+        };
+        tcb.cancel_non_terminal().await;
+        let result = succeed_instance(&tcb, instance_id, vec![vec![0u8; 4]]).await;
+        assert!(
+            matches!(
+                result,
+                Err(CacheError::StaleState(
+                    StaleStateError::TaskAlreadyTerminated(TaskState::Cancelled)
+                ))
+            ),
+            "a report without children on a cancelled task gave {result:?}"
+        );
+        assert_eq!(
+            tcb.child_reservations_usage().await,
+            (ChildJobUsage::default(), ChildJobUsage::default()),
+            "the instance's rejected success should release its report's room"
+        );
+        drop(reservation);
         Ok(())
     }
 

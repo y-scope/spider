@@ -1722,6 +1722,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_report_or_failure_under_another_task_leaves_the_instances_room_held()
+    -> anyhow::Result<()> {
+        let (jcb, _receivers) = create_test_jcb_with_independent_tasks(JOB_ID, 2).await;
+        jcb.apply_tree_state(JobState::Ready, JobState::Running)
+            .await?;
+        let task_instance_id = jcb
+            .create_task_instance(TaskId::Index(0), ExecutionManagerId::random())
+            .await?
+            .task_instance_id;
+        let tcb = task_control_block(&jcb, 0).await;
+        let Reservation::Reserved(in_flight) =
+            tcb.reserve_children(task_instance_id, 1, ONE).await?
+        else {
+            panic!("the report should reserve room for its children");
+        };
+
+        let failure = jcb
+            .fail_task_instance(task_instance_id, TaskId::Index(1), "failed".to_owned())
+            .await;
+        let report = jcb
+            .succeed_task_instance(
+                task_instance_id,
+                1,
+                create_test_checked_report(vec![vec![0u8; 4]], Vec::new()),
+            )
+            .await;
+        for (kind, result) in [("failure", failure), ("report", report)] {
+            assert!(
+                matches!(
+                    result,
+                    Err(CacheError::StaleState(
+                        StaleStateError::InvalidTaskInstanceId
+                    ))
+                ),
+                "a {kind} under another task gave {result:?}"
+            );
+        }
+        assert_eq!(
+            tcb.child_reservations_usage().await,
+            (ChildJobUsage::default(), ONE)
+        );
+
+        let (_, partial_mutation_guard) = tcb
+            .succeed_reserved_task_instance(
+                in_flight,
+                vec![vec![0u8; 4]],
+                vec![create_test_prepared_child(0).await],
+                || jcb.inner.partial_mutation_guard(TaskId::Index(0), task_instance_id),
+                &jcb.inner.hooks,
+                || jcb.inner.hook_context(Some(task_instance_id)),
+            )
+            .await?;
+        partial_mutation_guard.disarm();
+        assert_eq!(
+            tcb.child_reservations_usage().await,
+            (ONE, ChildJobUsage::default())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_waiting_report_holds_no_lock_and_reserves_once_the_room_is_released()
     -> anyhow::Result<()> {
         const AT_LIMITS: ChildJobUsage = ChildJobUsage {
