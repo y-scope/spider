@@ -22,13 +22,13 @@ use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
 use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
+use crate::cache::reservation::CheckedChildren;
 use crate::cache::reservation::CheckedReport;
 use crate::cache::reservation::ReportReservation;
 use crate::cache::reservation::Reservation;
 use crate::cache::task::PreparedChild;
 use crate::cache::task::SharedTaskControlBlock;
 use crate::cache::task::TaskGraph;
-use crate::cache::tree::ChildJobUsage;
 use crate::cache::tree::Lane;
 use crate::cache::tree::TreeControlBlock;
 use crate::cache::tree::TreeEvent;
@@ -37,7 +37,6 @@ use crate::cache::tree::TreeEventOutcome;
 use crate::cache::tree::TreeNode;
 use crate::db::RecoverableJobContext;
 use crate::inbound_queue::InboundQueueSender;
-use crate::job_submission::CompressedJobSubmission;
 use crate::job_submission::ValidatedJobSubmission;
 use crate::limits::MAX_CHILDREN_PER_JOB;
 use crate::limits::MAX_DEPTH;
@@ -440,9 +439,8 @@ impl<
     /// creates in the task.
     ///
     /// A report with children reserves room for them against the job's per-job child limits, then
-    /// builds them, yielding to the runtime between children, before its task instance succeeds.
-    /// While only the job's other reports in flight leave no room for them, the report waits for
-    /// one of those to end, then tries again.
+    /// builds them before its task instance succeeds. While only the job's other reports in flight
+    /// leave no room for them, the report waits for one of those to end, then tries again.
     ///
     /// If all tasks have succeeded, submits the job's outputs and the children that its tasks
     /// prepared to the job's tree and waits until the committer has stored them and moved the job
@@ -484,18 +482,16 @@ impl<
         report: CheckedReport,
     ) -> Result<JobState, CacheError> {
         let jcb = &self.inner;
-        let children_usage = report.children_usage();
-        let (task_outputs, children) = report.into_parts();
-        let reserved_report = if children.is_empty() {
+        let (task_outputs, checked_children) = report.into_parts();
+        let reserved_report = if checked_children.is_empty() {
             None
         } else {
             Some(
                 self.reserve_and_prepare_children(
                     task_instance_id,
                     task_index,
-                    task_outputs.len(),
-                    children,
-                    children_usage,
+                    &task_outputs,
+                    checked_children,
                 )
                 .await?,
             )
@@ -892,10 +888,8 @@ impl<
         Ok(())
     }
 
-    /// Reserves room for `children`, the children of a success report of the task instance
-    /// `task_instance_id` of the task `task_index` with `num_task_outputs` outputs, against the
-    /// job's per-job child limits, then decodes and builds every child, yielding to the runtime
-    /// between children.
+    /// Reserves room for `checked_children`, the children of a success report, against the job's
+    /// per-job child limits, then decodes and builds every child.
     ///
     /// The reservation proceeds as follows:
     ///
@@ -926,9 +920,8 @@ impl<
         &self,
         task_instance_id: TaskInstanceId,
         task_index: TaskIndex,
-        num_task_outputs: usize,
-        children: Vec<CompressedJobSubmission>,
-        children_usage: ChildJobUsage,
+        task_outputs: &[TaskOutput],
+        checked_children: CheckedChildren,
     ) -> Result<ReservedReport, CacheError> {
         let jcb = &self.inner;
         let child_depth = jcb.depth + 1;
@@ -946,7 +939,7 @@ impl<
                 .get_task_control_block(task_index)
                 .ok_or(StaleStateError::TaskNotFound(task_index))?;
             let reservation = tcb
-                .reserve_children(task_instance_id, num_task_outputs, children_usage)
+                .reserve_children(task_instance_id, task_outputs.len(), checked_children.usage())
                 .await?;
             drop(job);
             match reservation {
@@ -977,6 +970,7 @@ impl<
         )
         .await?;
 
+        let children = checked_children.into_children();
         let mut prepared_children = Vec::with_capacity(children.len());
         for (index, child) in children.into_iter().enumerate() {
             // Building a child is CPU-bound and its awaits complete immediately, so without this
@@ -1595,6 +1589,7 @@ mod tests {
     use super::*;
     use crate::cache::error::CacheError;
     use crate::cache::error::InternalError;
+    use crate::cache::tree::ChildJobUsage;
     use crate::state::test_utils::TestJcb;
     use crate::state::test_utils::create_test_checked_report;
     use crate::state::test_utils::create_test_child_submission;

@@ -22,8 +22,7 @@ use crate::limits::MAX_REPORT_OUTPUTS_SIZE;
 /// A success report of a task instance that is within the limits of one report.
 pub struct CheckedReport {
     task_outputs: Vec<TaskOutput>,
-    children: Vec<CompressedJobSubmission>,
-    children_usage: ChildJobUsage,
+    checked_children: CheckedChildren,
 }
 
 impl CheckedReport {
@@ -82,19 +81,14 @@ impl CheckedReport {
         }
         Ok(Self {
             task_outputs,
-            children_usage: ChildJobUsage {
-                count: children.len(),
-                size: children_size,
+            checked_children: CheckedChildren {
+                usage: ChildJobUsage {
+                    count: children.len(),
+                    size: children_size,
+                },
+                children,
             },
-            children,
         })
-    }
-
-    /// # Returns
-    ///
-    /// The usage of the report's children.
-    pub(super) const fn children_usage(&self) -> ChildJobUsage {
-        self.children_usage
     }
 
     /// Consumes the report and returns its outputs and its children.
@@ -104,9 +98,38 @@ impl CheckedReport {
     /// A tuple containing:
     ///
     /// * The report's task outputs.
-    /// * The report's children, in report order.
-    pub(super) fn into_parts(self) -> (Vec<TaskOutput>, Vec<CompressedJobSubmission>) {
-        (self.task_outputs, self.children)
+    /// * The report's checked children.
+    pub(super) fn into_parts(self) -> (Vec<TaskOutput>, CheckedChildren) {
+        (self.task_outputs, self.checked_children)
+    }
+}
+
+/// The children of a [`CheckedReport`], with their usage.
+pub(super) struct CheckedChildren {
+    children: Vec<CompressedJobSubmission>,
+    usage: ChildJobUsage,
+}
+
+impl CheckedChildren {
+    /// # Returns
+    ///
+    /// The usage of the children.
+    pub(super) const fn usage(&self) -> ChildJobUsage {
+        self.usage
+    }
+
+    /// # Returns
+    ///
+    /// Whether the report has no children.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.children.is_empty()
+    }
+
+    /// # Returns
+    ///
+    /// The children, in report order.
+    pub(super) fn into_children(self) -> Vec<CompressedJobSubmission> {
+        self.children
     }
 }
 
@@ -399,6 +422,125 @@ mod tests {
         count: MAX_CHILDREN_PER_JOB,
         size: MAX_JOB_CHILDREN_SIZE,
     };
+
+    /// # Returns
+    ///
+    /// A report of task outputs of `output_sizes` and children of `child_sizes`, checked against a
+    /// limit of `max_child_size` per child.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * Forwards [`CheckedReport::create`]'s return values on failure.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a size doesn't fit in `usize`.
+    fn checked_report(
+        output_sizes: &[u64],
+        child_sizes: &[u64],
+        max_child_size: u64,
+    ) -> Result<CheckedReport, ReportRejection> {
+        let bytes = |size: u64| {
+            vec![0u8; usize::try_from(size).expect("a test size should fit in `usize`")]
+        };
+        CheckedReport::create(
+            output_sizes.iter().copied().map(bytes).collect(),
+            child_sizes
+                .iter()
+                .map(|size| CompressedJobSubmission {
+                    compressed_serialized_task_graph: bytes(*size),
+                    compressed_serialized_job_inputs: Vec::new(),
+                })
+                .collect(),
+            max_child_size,
+        )
+    }
+
+    #[test]
+    fn a_report_within_the_limits_of_one_report_is_checked_with_its_children_in_order()
+    -> anyhow::Result<()> {
+        const MAX_CHILD_SIZE: u64 = 64;
+
+        for (output_sizes, child_sizes, max_child_size) in [
+            (
+                vec![MAX_REPORT_OUTPUTS_SIZE - 1, 1],
+                Vec::new(),
+                MAX_CHILD_SIZE,
+            ),
+            (Vec::new(), vec![1, MAX_CHILD_SIZE], MAX_CHILD_SIZE),
+            (
+                Vec::new(),
+                vec![MAX_REPORT_CHILDREN_SIZE - 1, 1],
+                u64::MAX,
+            ),
+        ] {
+            let (task_outputs, checked_children) =
+                checked_report(&output_sizes, &child_sizes, max_child_size)?.into_parts();
+            assert_eq!(
+                task_outputs
+                    .iter()
+                    .map(|output| u64::try_from(output.len()))
+                    .collect::<Result<Vec<_>, _>>()?,
+                output_sizes
+            );
+            assert_eq!(
+                checked_children.usage(),
+                ChildJobUsage {
+                    count: child_sizes.len(),
+                    size: child_sizes.iter().sum(),
+                }
+            );
+            assert_eq!(
+                checked_children
+                    .into_children()
+                    .iter()
+                    .map(CompressedJobSubmission::size)
+                    .collect::<Vec<_>>(),
+                child_sizes
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_report_one_byte_over_a_limit_of_one_report_is_rejected() {
+        const MAX_CHILD_SIZE: u64 = 64;
+
+        let result = checked_report(&[MAX_REPORT_OUTPUTS_SIZE, 1], &[], MAX_CHILD_SIZE);
+        assert!(
+            matches!(
+                result,
+                Err(ReportRejection::OutputsTooLarge { size, limit: MAX_REPORT_OUTPUTS_SIZE })
+                    if size == MAX_REPORT_OUTPUTS_SIZE + 1
+            ),
+            "outputs one byte over the limit gave {:?}",
+            result.err()
+        );
+
+        let result = checked_report(&[], &[1, MAX_CHILD_SIZE + 1], MAX_CHILD_SIZE);
+        assert!(
+            matches!(
+                result,
+                Err(ReportRejection::ChildTooLarge { index: 1, size, limit: MAX_CHILD_SIZE })
+                    if size == MAX_CHILD_SIZE + 1
+            ),
+            "a child one byte over the limit gave {:?}",
+            result.err()
+        );
+
+        let result = checked_report(&[], &[MAX_REPORT_CHILDREN_SIZE, 1], u64::MAX);
+        assert!(
+            matches!(
+                result,
+                Err(ReportRejection::ChildrenTooLarge { size, limit: MAX_REPORT_CHILDREN_SIZE })
+                    if size == MAX_REPORT_CHILDREN_SIZE + 1
+            ),
+            "children one byte over the limit gave {:?}",
+            result.err()
+        );
+    }
 
     /// # Returns
     ///
