@@ -1602,6 +1602,12 @@ mod tests {
     use crate::state::test_utils::create_test_jcb;
     use crate::state::test_utils::create_test_jcb_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
+    #[cfg(feature = "test-hooks")]
+    use crate::test_hooks::HookAction;
+    #[cfg(feature = "test-hooks")]
+    use crate::test_hooks::HookCount;
+    #[cfg(feature = "test-hooks")]
+    use crate::test_hooks::HookFilter;
 
     const JOB_ID: JobId = JobId::from(1);
     const ONE: ChildJobUsage = ChildJobUsage { count: 1, size: 1 };
@@ -1850,6 +1856,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "test-hooks")]
     #[tokio::test]
     async fn a_report_that_wakes_to_no_room_waits_again_until_the_room_is_released()
     -> anyhow::Result<()> {
@@ -1885,6 +1892,12 @@ mod tests {
             panic!("the second report should reserve room for its children");
         };
 
+        let wait_hook = jcb.inner.hooks.arm(
+            HookPoint::TaskSuccessBeforeReservationWait,
+            HookFilter::task_instance(JOB_ID, WAITER_ID),
+            HookAction::Observe,
+            HookCount::Always,
+        );
         let mut waiter = pin!(jcb.succeed_task_instance(
             WAITER_ID,
             2,
@@ -1894,10 +1907,20 @@ mod tests {
             is_pending(waiter.as_mut()).await,
             "the report should wait for the room of the reports in flight"
         );
+        assert_eq!(wait_hook.hits(), 1);
         to_commit.commit()?;
         assert!(
             is_pending(waiter.as_mut()).await,
             "the report should wait again for the room that the second report holds"
+        );
+        assert_eq!(
+            wait_hook.hits(),
+            2,
+            "the commit should wake the report to find no room"
+        );
+        assert_eq!(
+            committer_tcb.child_reservations_usage().await,
+            (committed, ONE)
         );
 
         drop(to_drop);
