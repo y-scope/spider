@@ -470,12 +470,14 @@ pub(super) mod test_harness {
 
         /// # Returns
         ///
-        /// A tuple containing the entry limit each lane was given by the poll it served most
-        /// recently, or 0 for a lane that has served none:
+        /// A tuple containing:
         ///
         /// * The regular-task lane's entry limit.
         /// * The commit-task lane's entry limit.
         /// * The cleanup-task lane's entry limit.
+        ///
+        /// Each limit is the one the lane was given by the poll it served most recently, or 0 for a
+        /// lane that has served none.
         pub fn last_poll_limits(&self) -> (usize, usize, usize) {
             (
                 self.inner.last_ready_limit.load(Ordering::Relaxed),
@@ -500,8 +502,12 @@ pub(super) mod test_harness {
         ///
         /// # Returns
         ///
-        /// The lane's next scripted batch, or an empty batch under the current session if the
-        /// lane's script is exhausted.
+        /// A tuple containing:
+        ///
+        /// * The session of the lane's next scripted batch, or the current session if the lane's
+        ///   script is exhausted.
+        /// * The entries of the lane's next scripted batch, or no entries if the lane's script is
+        ///   exhausted.
         ///
         /// # Panics
         ///
