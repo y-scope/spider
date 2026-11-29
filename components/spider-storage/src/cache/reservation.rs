@@ -470,11 +470,7 @@ mod tests {
                 MAX_CHILD_SIZE,
             ),
             (Vec::new(), vec![1, MAX_CHILD_SIZE], MAX_CHILD_SIZE),
-            (
-                Vec::new(),
-                vec![MAX_REPORT_CHILDREN_SIZE - 1, 1],
-                u64::MAX,
-            ),
+            (Vec::new(), vec![MAX_REPORT_CHILDREN_SIZE - 1, 1], u64::MAX),
         ] {
             let (task_outputs, checked_children) =
                 checked_report(&output_sizes, &child_sizes, max_child_size)?.into_parts();

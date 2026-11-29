@@ -519,8 +519,8 @@ impl SharedTaskControlBlock {
 
     /// Resets the task control block to the initial state.
     pub async fn reset(&self) {
-        let mut tcb = self.inner.lock().await;
-        let tcb = &mut *tcb;
+        let mut tcb_guard = self.inner.lock().await;
+        let tcb = &mut *tcb_guard;
         for instance_id in tcb.base.instance_pool.drain() {
             tcb.child_reservations.abandon(instance_id);
         }
@@ -535,6 +535,7 @@ impl SharedTaskControlBlock {
             *output_writer.write().await = None;
         }
         tcb.prepared_children.clear();
+        drop(tcb_guard);
     }
 
     /// Marks the TCB state cancelled.
@@ -1812,8 +1813,7 @@ mod tests {
     ///
     /// # Returns
     ///
-    /// Forwards [`SharedTaskControlBlock::succeed_task_instance_without_children`]'s return
-    /// values.
+    /// Forwards [`SharedTaskControlBlock::succeed_task_instance_without_children`]'s return values.
     async fn register_verify_and_succeed(
         task_graph: &TaskGraph,
         task_index: TaskIndex,
@@ -1846,8 +1846,7 @@ mod tests {
     ///
     /// # Returns
     ///
-    /// Forwards [`SharedTaskControlBlock::succeed_task_instance_without_children`]'s return
-    /// values.
+    /// Forwards [`SharedTaskControlBlock::succeed_task_instance_without_children`]'s return values.
     async fn spawn_register_verify_and_succeed(
         tcb: SharedTaskControlBlock,
         barrier: Arc<tokio::sync::Barrier>,

@@ -940,7 +940,11 @@ impl<
                 .get_task_control_block(task_index)
                 .ok_or(StaleStateError::TaskNotFound(task_index))?;
             let reservation = tcb
-                .reserve_children(task_instance_id, task_outputs.len(), checked_children.usage())
+                .reserve_children(
+                    task_instance_id,
+                    task_outputs.len(),
+                    checked_children.usage(),
+                )
                 .await?;
             drop(job);
             match reservation {
@@ -1765,7 +1769,10 @@ mod tests {
                 in_flight,
                 vec![vec![0u8; 4]],
                 vec![create_test_prepared_child(0).await],
-                || jcb.inner.partial_mutation_guard(TaskId::Index(0), task_instance_id),
+                || {
+                    jcb.inner
+                        .partial_mutation_guard(TaskId::Index(0), task_instance_id)
+                },
                 &jcb.inner.hooks,
                 || jcb.inner.hook_context(Some(task_instance_id)),
             )
@@ -1872,7 +1879,8 @@ mod tests {
         else {
             panic!("the first report should reserve room for its children");
         };
-        let Reservation::Reserved(to_drop) = dropper_tcb.reserve_children(DROPPER_ID, 1, ONE).await?
+        let Reservation::Reserved(to_drop) =
+            dropper_tcb.reserve_children(DROPPER_ID, 1, ONE).await?
         else {
             panic!("the second report should reserve room for its children");
         };
