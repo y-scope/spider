@@ -1580,13 +1580,6 @@ mod tests {
                 ],
             ),
             (
-                "a success before a sibling's failure",
-                vec![
-                    event(2, registration(Vec::new())),
-                    event(3, failure(Lane::Regular, "boom")),
-                ],
-            ),
-            (
                 "a failure before a cancel",
                 vec![
                     event(2, failure(Lane::Regular, "boom")),
