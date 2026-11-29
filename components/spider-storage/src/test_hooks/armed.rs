@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use spider_core::types::id::JobId;
+use spider_core::types::id::TaskInstanceId;
 use spider_utils::shutdown::ShutdownHandle;
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
@@ -20,6 +21,7 @@ use crate::test_hooks::HookPoint;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HookFilter {
     pub job_id: Option<JobId>,
+    pub task_instance_id: Option<TaskInstanceId>,
 }
 
 impl HookFilter {
@@ -30,6 +32,19 @@ impl HookFilter {
     pub const fn job(job_id: JobId) -> Self {
         Self {
             job_id: Some(job_id),
+            task_instance_id: None,
+        }
+    }
+
+    /// # Returns
+    ///
+    /// A filter that matches the hits that concern the task instance `task_instance_id` of
+    /// `job_id`.
+    #[must_use]
+    pub const fn task_instance(job_id: JobId, task_instance_id: TaskInstanceId) -> Self {
+        Self {
+            job_id: Some(job_id),
+            task_instance_id: Some(task_instance_id),
         }
     }
 
@@ -39,6 +54,9 @@ impl HookFilter {
     fn is_match(&self, context: &HookContext) -> bool {
         self.job_id
             .is_none_or(|job_id| context.job_ids.contains(&job_id))
+            && self
+                .task_instance_id
+                .is_none_or(|task_instance_id| context.task_instance_id == Some(task_instance_id))
     }
 }
 
