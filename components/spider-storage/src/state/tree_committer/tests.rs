@@ -22,6 +22,8 @@ use crate::job_submission::compress_job_inputs;
 use crate::job_submission::compress_task_graph;
 use crate::state::test_utils::MOCK_FIRST_JOB_ID;
 use crate::state::test_utils::MockInboundQueueSender;
+use crate::state::test_utils::create_test_checked_report;
+use crate::state::test_utils::create_test_child_submissions;
 use crate::state::test_utils::create_test_prepared_child;
 use crate::state::test_utils::create_test_prepared_children;
 use crate::state::test_utils::create_test_task_graph_input;
@@ -166,8 +168,7 @@ async fn the_last_reporter_registers_the_children_that_its_jobs_tasks_prepared()
         .succeed_task_instance(
             execution_context.task_instance_id,
             0,
-            vec![vec![1]],
-            create_test_prepared_children(2).await,
+            create_test_checked_report(vec![vec![1]], create_test_child_submissions(2)),
         )
         .await?;
     assert_eq!(state, JobState::BlockingOnChildren);
@@ -193,8 +194,7 @@ async fn a_registration_blocks_the_parent_until_every_child_succeeds() -> anyhow
         .succeed_task_instance(
             execution_context.task_instance_id,
             0,
-            root_outputs.clone(),
-            create_test_prepared_children(2).await,
+            create_test_checked_report(root_outputs.clone(), create_test_child_submissions(2)),
         )
         .await?;
     assert_eq!(state, JobState::BlockingOnChildren);
@@ -214,8 +214,7 @@ async fn a_registration_blocks_the_parent_until_every_child_succeeds() -> anyhow
             .succeed_task_instance(
                 execution_context.task_instance_id,
                 0,
-                vec![vec![2]],
-                Vec::new(),
+                create_test_checked_report(vec![vec![2]], Vec::new()),
             )
             .await?;
         assert_eq!(state, JobState::Succeeded);

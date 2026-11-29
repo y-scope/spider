@@ -65,6 +65,14 @@ pub enum HookPoint {
     /// is created.
     RegisterJobAfterInsert,
 
+    /// In a task success report with children, after the job's other reports in flight leave no
+    /// room for the report's children, before the report waits for one of them to end.
+    TaskSuccessBeforeReservationWait,
+
+    /// In a task success report with children, after the report reserves room for its children,
+    /// before it builds them.
+    TaskSuccessAfterReservation,
+
     /// In a task success, after the task control block has succeeded, before the job's count of
     /// incomplete tasks is decremented.
     TaskSuccessAfterTcbFlip,

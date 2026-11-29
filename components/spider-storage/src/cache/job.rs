@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -21,8 +20,13 @@ use tokio::sync::RwLockWriteGuard;
 
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
+use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
+use crate::cache::reservation::CheckedReport;
+use crate::cache::reservation::ReportReservation;
+use crate::cache::reservation::Reservation;
 use crate::cache::task::PreparedChild;
+use crate::cache::task::SharedTaskControlBlock;
 use crate::cache::task::TaskGraph;
 use crate::cache::tree::ChildJobUsage;
 use crate::cache::tree::Lane;
@@ -33,7 +37,11 @@ use crate::cache::tree::TreeEventOutcome;
 use crate::cache::tree::TreeNode;
 use crate::db::RecoverableJobContext;
 use crate::inbound_queue::InboundQueueSender;
+use crate::job_submission::CompressedJobSubmission;
 use crate::job_submission::ValidatedJobSubmission;
+use crate::limits::MAX_CHILDREN_PER_JOB;
+use crate::limits::MAX_DEPTH;
+use crate::limits::MAX_JOB_CHILDREN_SIZE;
 use crate::partial_mutation::PartialMutationGuard;
 use crate::task_instance_pool::TaskInstanceMetadata;
 use crate::task_instance_pool::TaskInstancePoolConnector;
@@ -43,10 +51,10 @@ use crate::test_hooks::TestHooks;
 
 /// A shareable control block for a job.
 ///
-/// All mutable state but the job's child reservation, including the task graph, connectors, and
-/// inbound-queue sender, is held inside the underlying [`JobExecutionState`] and protected by
-/// [`JobExecutionStateHandle`]'s read-write lock. Its job-level transitions are events of the job's
-/// tree, which the tree's committer applies.
+/// All mutable state, including the task graph, connectors, and inbound-queue sender, is held
+/// inside the underlying [`JobExecutionState`] and protected by [`JobExecutionStateHandle`]'s
+/// read-write lock. Its job-level transitions are events of the job's tree, which the tree's
+/// committer applies.
 ///
 /// # Type Parameters
 ///
@@ -100,7 +108,6 @@ impl<
                 owner_id,
                 parent_id: None,
                 depth: 0,
-                reserved_children_usage: std::sync::Mutex::default(),
                 hooks,
                 tree,
                 job_execution_state: JobExecutionStateHandle {
@@ -144,7 +151,6 @@ impl<
                 owner_id: parent_jcb.owner_id,
                 parent_id: Some(parent_jcb.id),
                 depth: parent_jcb.depth + 1,
-                reserved_children_usage: std::sync::Mutex::default(),
                 hooks: parent_jcb.hooks.clone(),
                 tree: parent_jcb.tree.clone(),
                 job_execution_state: JobExecutionStateHandle {
@@ -253,7 +259,6 @@ impl<
                 owner_id: resource_group_id,
                 parent_id: None,
                 depth: 0,
-                reserved_children_usage: std::sync::Mutex::default(),
                 hooks,
                 tree,
                 job_execution_state: JobExecutionStateHandle {
@@ -306,44 +311,6 @@ impl<
     #[must_use]
     pub fn depth(&self) -> u32 {
         self.inner.depth
-    }
-
-    /// Reserves `children_usage` on top of the children usage that the job's earlier reports
-    /// reserved, if the job's children stay within the limits of one job.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    ///
-    /// * [`ChildJobUsage`] with the total children usage that the job's children would reach, if
-    ///   they exceed the limits of one job (see [`ChildJobUsage::is_within_job_limits`]). Nothing
-    ///   is reserved then.
-    pub fn reserve_children_usage(
-        &self,
-        children_usage: ChildJobUsage,
-    ) -> Result<(), ChildJobUsage> {
-        let mut reserved_children_usage = self
-            .inner
-            .reserved_children_usage
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let total_children_usage = *reserved_children_usage + children_usage;
-        if !total_children_usage.is_within_job_limits() {
-            return Err(total_children_usage);
-        }
-        *reserved_children_usage = total_children_usage;
-        drop(reserved_children_usage);
-        Ok(())
-    }
-
-    /// Reverts a reservation of [`Self::reserve_children_usage`], saturating at zero.
-    pub fn revert_children_usage_reservation(&self, children_usage: ChildJobUsage) {
-        let mut reserved_children_usage = self
-            .inner
-            .reserved_children_usage
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *reserved_children_usage = *reserved_children_usage - children_usage;
     }
 
     /// Gets the outputs of the job from the in-memory task graph.
@@ -469,8 +436,13 @@ impl<
         }
     }
 
-    /// Marks the task instance as succeeded and stores the children that its report prepared in the
-    /// task.
+    /// Marks the task instance as succeeded with `report`, and stores the children that the report
+    /// creates in the task.
+    ///
+    /// A report with children reserves room for them against the job's per-job child limits, then
+    /// builds them, yielding to the runtime between children, before its task instance succeeds.
+    /// While only the job's other reports in flight leave no room for them, the report waits for
+    /// one of those to end, then tries again.
     ///
     /// If all tasks have succeeded, submits the job's outputs and the children that its tasks
     /// prepared to the job's tree and waits until the committer has stored them and moved the job
@@ -492,11 +464,15 @@ impl<
     ///
     /// Returns an error if:
     ///
-    /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
-    /// * [`InternalError::TaskGraphCorrupted`] if no incomplete tasks remain while new ready tasks
-    ///   are generated.
+    /// * [`StaleStateError::TaskNotFound`] if the job has no task `task_index`.
+    /// * [`InternalError::TaskGraphCorrupted`] if:
+    ///   * The job's count of incomplete tasks is already 0.
+    ///   * No incomplete tasks remain while new ready tasks are generated.
+    /// * Forwards [`Self::reserve_and_prepare_children`]'s return values on failure.
     /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
     /// * Forwards [`SharedTaskControlBlock::succeed_task_instance`]'s return values on failure.
+    /// * Forwards [`SharedTaskControlBlock::succeed_reserved_task_instance`]'s return values on
+    ///   failure.
     /// * Forwards [`JobControlBlock::hit_hook`]'s return values on failure.
     /// * Forwards [`InboundQueueSender::send_task_ready`]'s return values on failure.
     /// * Forwards [`TaskGraph::read_output_payloads`]'s return values on failure.
@@ -505,33 +481,75 @@ impl<
         &self,
         task_instance_id: TaskInstanceId,
         task_index: TaskIndex,
-        task_outputs: Vec<TaskOutput>,
-        prepared_children: Vec<PreparedChild>,
+        report: CheckedReport,
     ) -> Result<JobState, CacheError> {
         let jcb = &self.inner;
-        let job = jcb.job_execution_state.read_running().await?;
-        let tcb = job
-            .task_graph
-            .get_task_control_block(task_index)
-            .ok_or(InternalError::TaskIndexOutOfBound)?;
-        let (ready_task_indices, partial_mutation_guard) = tcb
-            .succeed_task_instance(
-                task_instance_id,
-                task_outputs,
-                prepared_children,
-                || jcb.partial_mutation_guard(TaskId::Index(task_index), task_instance_id),
-                &jcb.hooks,
-                || jcb.hook_context(Some(task_instance_id)),
+        let children_usage = report.children_usage();
+        let (task_outputs, children) = report.into_parts();
+        let reserved_report = if children.is_empty() {
+            None
+        } else {
+            Some(
+                self.reserve_and_prepare_children(
+                    task_instance_id,
+                    task_index,
+                    task_outputs.len(),
+                    children,
+                    children_usage,
+                )
+                .await?,
             )
-            .await?;
+        };
+        let job = jcb.job_execution_state.read_running().await?;
+        let new_partial_mutation_guard =
+            || jcb.partial_mutation_guard(TaskId::Index(task_index), task_instance_id);
+        let context = || jcb.hook_context(Some(task_instance_id));
+        let (ready_task_indices, partial_mutation_guard) = match reserved_report {
+            None => {
+                job.task_graph
+                    .get_task_control_block(task_index)
+                    .ok_or(StaleStateError::TaskNotFound(task_index))?
+                    .succeed_task_instance(
+                        task_instance_id,
+                        task_outputs,
+                        new_partial_mutation_guard,
+                        &jcb.hooks,
+                        context,
+                    )
+                    .await?
+            }
+            Some(ReservedReport {
+                tcb,
+                reservation,
+                prepared_children,
+            }) => {
+                tcb.succeed_reserved_task_instance(
+                    reservation,
+                    task_outputs,
+                    prepared_children,
+                    new_partial_mutation_guard,
+                    &jcb.hooks,
+                    context,
+                )
+                .await?
+            }
+        };
         jcb.hit_hook(HookPoint::TaskSuccessAfterTcbFlip, Some(task_instance_id))
             .await?;
-        // NOTE: `fetch_sub` returns the previous value, so the new count is the returned value
+        // NOTE: `try_update` returns the previous value, so the new count is the returned value
         // minus 1.
         //
         // `AcqRel` orders every sibling's output and prepared-children writes before the last
         // reporter reads them below.
-        let num_incomplete_tasks = job.num_incomplete_tasks.fetch_sub(1, Ordering::AcqRel) - 1;
+        let num_incomplete_tasks = job
+            .num_incomplete_tasks
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                count.checked_sub(1)
+            })
+            .map(|previous| previous - 1)
+            .map_err(|_| {
+                InternalError::TaskGraphCorrupted("incomplete-task counter underflow".to_owned())
+            })?;
 
         if !ready_task_indices.is_empty() {
             if num_incomplete_tasks == 0 {
@@ -661,7 +679,7 @@ impl<
     ///
     /// Returns an error if:
     ///
-    /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
+    /// * [`StaleStateError::TaskNotFound`] if the job has no task of the task index.
     /// * [`InternalError::UndefinedCommitTask`] if the job has no commit task.
     /// * [`InternalError::UndefinedCleanupTask`] if the job has no cleanup task.
     /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
@@ -688,7 +706,7 @@ impl<
                 let task_state = job
                     .task_graph
                     .get_task_control_block(task_index)
-                    .ok_or(InternalError::TaskIndexOutOfBound)?
+                    .ok_or(StaleStateError::TaskNotFound(task_index))?
                     .fail_task_instance(task_instance_id, error_message.clone())
                     .await?;
 
@@ -872,6 +890,108 @@ impl<
         }
         drop(job);
         Ok(())
+    }
+
+    /// Reserves room for `children`, the children of a success report of the task instance
+    /// `task_instance_id` of the task `task_index` with `num_task_outputs` outputs, against the
+    /// job's per-job child limits, then decodes and builds every child, yielding to the runtime
+    /// between children.
+    ///
+    /// The reservation proceeds as follows:
+    ///
+    /// * The report is admitted if the task instance can still succeed with it.
+    /// * The admitted report reserves room for its children in the job's ledger.
+    /// * While only the job's other reports in flight leave no room for them, the report waits,
+    ///   holding no lock, for one of those to end, then tries again from its admission.
+    ///
+    /// # Returns
+    ///
+    /// The report's reservation, with the task it is reserved on and its prepared children, on
+    /// success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`ReportRejection::TooDeep`] if the children would be deeper than [`MAX_DEPTH`].
+    /// * [`StaleStateError::TaskNotFound`] if the job has no task `task_index`.
+    /// * [`StaleStateError::TaskReportInFlight`] if a copy of the report holds a reservation.
+    /// * [`ReportRejection::JobChildrenTooLarge`] if the children of the job's succeeded tasks
+    ///   leave no room for the report's.
+    /// * [`ReportRejection::InvalidChild`] if [`PreparedChild::create`] fails for a child.
+    /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
+    /// * Forwards [`SharedTaskControlBlock::reserve_children`]'s return values on failure.
+    /// * Forwards [`JobControlBlock::hit_hook`]'s return values on failure.
+    async fn reserve_and_prepare_children(
+        &self,
+        task_instance_id: TaskInstanceId,
+        task_index: TaskIndex,
+        num_task_outputs: usize,
+        children: Vec<CompressedJobSubmission>,
+        children_usage: ChildJobUsage,
+    ) -> Result<ReservedReport, CacheError> {
+        let jcb = &self.inner;
+        let child_depth = jcb.depth + 1;
+        if child_depth > MAX_DEPTH {
+            return Err(ReportRejection::TooDeep {
+                depth: child_depth,
+                limit: MAX_DEPTH,
+            }
+            .into());
+        }
+        let (tcb, reservation) = loop {
+            let job = jcb.job_execution_state.read_running().await?;
+            let tcb = job
+                .task_graph
+                .get_task_control_block(task_index)
+                .ok_or(StaleStateError::TaskNotFound(task_index))?;
+            let reservation = tcb
+                .reserve_children(task_instance_id, num_task_outputs, children_usage)
+                .await?;
+            drop(job);
+            match reservation {
+                Reservation::Reserved(reservation) => break (tcb, reservation),
+                Reservation::InFlight => return Err(StaleStateError::TaskReportInFlight.into()),
+                Reservation::OverLimits(usage) => {
+                    return Err(ReportRejection::JobChildrenTooLarge {
+                        count: usage.count,
+                        size: usage.size,
+                        count_limit: MAX_CHILDREN_PER_JOB,
+                        size_limit: MAX_JOB_CHILDREN_SIZE,
+                    }
+                    .into());
+                }
+                Reservation::Wait(room_wait) => {
+                    jcb.hit_hook(
+                        HookPoint::TaskSuccessBeforeReservationWait,
+                        Some(task_instance_id),
+                    )
+                    .await?;
+                    room_wait.wait().await;
+                }
+            }
+        };
+        jcb.hit_hook(
+            HookPoint::TaskSuccessAfterReservation,
+            Some(task_instance_id),
+        )
+        .await?;
+
+        let mut prepared_children = Vec::with_capacity(children.len());
+        for (index, child) in children.into_iter().enumerate() {
+            // Building a child is CPU-bound and its awaits complete immediately, so without this
+            // yield, a report of many children would hold its runtime worker until all are built.
+            tokio::task::yield_now().await;
+            let prepared_child = Box::pin(PreparedChild::create(child))
+                .await
+                .map_err(|source| ReportRejection::InvalidChild { index, source })?;
+            prepared_children.push(prepared_child);
+        }
+        Ok(ReservedReport {
+            tcb,
+            reservation,
+            prepared_children,
+        })
     }
 
     /// Submits an event of `kind` of this job to the job's tree, disarms `partial_mutation_guard`,
@@ -1109,10 +1229,10 @@ impl<
 
 /// The control block for a job.
 ///
-/// This struct holds the immutable identity of a job and its place in its tree, the children that
-/// its reports reserved, its test hooks, the control block of its tree, and a handle to its
-/// execution state. All other mutable state and the connectors live inside [`JobExecutionState`]
-/// and are protected by the read-write lock in [`JobExecutionStateHandle`].
+/// This struct holds the immutable identity of a job and its place in its tree, its test hooks, the
+/// control block of its tree, and a handle to its execution state. All other mutable state and the
+/// connectors live inside [`JobExecutionState`] and are protected by the read-write lock in
+/// [`JobExecutionStateHandle`].
 ///
 /// # Type Parameters
 ///
@@ -1126,7 +1246,6 @@ struct JobControlBlock<
     owner_id: ResourceGroupId,
     parent_id: Option<JobId>,
     depth: u32,
-    reserved_children_usage: std::sync::Mutex<ChildJobUsage>,
     hooks: TestHooks,
     tree: TreeControlBlock,
     job_execution_state:
@@ -1181,6 +1300,13 @@ impl<
             task_instance_id,
         )
     }
+}
+
+/// A success report whose children are reserved in its job's ledger and prepared.
+struct ReservedReport {
+    tcb: SharedTaskControlBlock,
+    reservation: ReportReservation,
+    prepared_children: Vec<PreparedChild>,
 }
 
 /// A concurrency-safe handle to a job's execution state.
@@ -1458,20 +1584,28 @@ impl<
 
 #[cfg(test)]
 mod tests {
+    use std::future::poll_fn;
+    use std::pin::Pin;
+    use std::pin::pin;
+    use std::task::Poll;
+
     use spider_core::job::JobState;
     use spider_core::types::id::JobId;
 
     use super::*;
     use crate::cache::error::CacheError;
     use crate::cache::error::InternalError;
-    use crate::limits::MAX_CHILDREN_PER_JOB;
-    use crate::limits::MAX_JOB_CHILDREN_SIZE;
+    use crate::state::test_utils::TestJcb;
+    use crate::state::test_utils::create_test_checked_report;
+    use crate::state::test_utils::create_test_child_submission;
     use crate::state::test_utils::create_test_child_submission_with_independent_tasks;
     use crate::state::test_utils::create_test_jcb;
     use crate::state::test_utils::create_test_jcb_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
 
     const JOB_ID: JobId = JobId::from(1);
+    const ONE: ChildJobUsage = ChildJobUsage { count: 1, size: 1 };
+    const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[tokio::test]
     async fn apply_tree_state_rejects_a_from_state_that_is_not_cached() {
@@ -1533,49 +1667,117 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn children_usage_is_reserved_up_to_the_job_limits_and_freed_by_a_revert()
+    async fn a_report_without_children_succeeds_past_a_copy_with_children_in_flight()
+    -> anyhow::Result<()> {
+        let (jcb, _receivers) = create_test_jcb_with_independent_tasks(JOB_ID, 2).await;
+        jcb.apply_tree_state(JobState::Ready, JobState::Running)
+            .await?;
+        let task_instance_id = jcb
+            .create_task_instance(TaskId::Index(0), ExecutionManagerId::random())
+            .await?
+            .task_instance_id;
+        let tcb = task_control_block(&jcb, 0).await;
+        let Reservation::Reserved(in_flight) =
+            tcb.reserve_children(task_instance_id, 1, ONE).await?
+        else {
+            panic!("the copy should reserve room for its children");
+        };
+
+        let result = jcb
+            .succeed_task_instance(
+                task_instance_id,
+                0,
+                create_test_checked_report(
+                    vec![vec![0u8; 4]],
+                    vec![create_test_child_submission(0)],
+                ),
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(CacheError::StaleState(StaleStateError::TaskReportInFlight))
+            ),
+            "another copy with children gave {result:?}"
+        );
+        assert_eq!(
+            jcb.succeed_task_instance(
+                task_instance_id,
+                0,
+                create_test_checked_report(vec![vec![0u8; 4]], Vec::new()),
+            )
+            .await?,
+            JobState::Running
+        );
+        assert_eq!(
+            tcb.child_reservations_usage().await,
+            (ChildJobUsage::default(), ChildJobUsage::default())
+        );
+        drop(in_flight);
+        assert_eq!(
+            tcb.child_reservations_usage().await,
+            (ChildJobUsage::default(), ChildJobUsage::default())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_waiting_report_holds_no_lock_and_reserves_once_the_room_is_released()
     -> anyhow::Result<()> {
         const AT_LIMITS: ChildJobUsage = ChildJobUsage {
             count: MAX_CHILDREN_PER_JOB,
             size: MAX_JOB_CHILDREN_SIZE,
         };
-        const ONE: ChildJobUsage = ChildJobUsage { count: 1, size: 1 };
+        const HOLDER_ID: TaskInstanceId = 1;
+        const WAITER_ID: TaskInstanceId = 2;
 
-        let (jcb, _receivers) = create_test_jcb(JOB_ID).await;
-        let reserved_children_usage = || {
-            *jcb.inner
-                .reserved_children_usage
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+        let (jcb, _receivers) = create_test_jcb_with_independent_tasks(JOB_ID, 2).await;
+        jcb.apply_tree_state(JobState::Ready, JobState::Running)
+            .await?;
+        let tcb = task_control_block(&jcb, 0).await;
+        tcb.register_task_instance(HOLDER_ID).await?;
+        task_control_block(&jcb, 1)
+            .await
+            .register_task_instance(WAITER_ID)
+            .await?;
+        let Reservation::Reserved(holder) = tcb.reserve_children(HOLDER_ID, 1, AT_LIMITS).await?
+        else {
+            panic!("the holder should reserve room for its children");
         };
 
-        assert_eq!(
-            jcb.reserve_children_usage(ChildJobUsage {
-                count: MAX_CHILDREN_PER_JOB - 1,
-                size: MAX_JOB_CHILDREN_SIZE - 1,
-            }),
-            Ok(())
+        let mut waiter = pin!(jcb.succeed_task_instance(
+            WAITER_ID,
+            1,
+            create_test_checked_report(vec![vec![0u8; 4]], vec![create_test_child_submission(1)]),
+        ));
+        assert!(
+            is_pending(waiter.as_mut()).await,
+            "the report should wait for the holder's room"
         );
-        assert_eq!(jcb.reserve_children_usage(ONE), Ok(()));
-        assert_eq!(reserved_children_usage(), AT_LIMITS);
+        assert!(
+            !is_pending(pin!(jcb.inner.job_execution_state.write()).as_mut()).await,
+            "a waiting report should hold no lock of the job"
+        );
+        assert_eq!(
+            tcb.child_reservations_usage().await,
+            (ChildJobUsage::default(), AT_LIMITS)
+        );
 
-        for over_limit in [
-            ChildJobUsage { count: 1, size: 0 },
-            ChildJobUsage { count: 0, size: 1 },
-        ] {
-            assert_eq!(
-                jcb.reserve_children_usage(over_limit),
-                Err(AT_LIMITS + over_limit)
-            );
-            assert_eq!(reserved_children_usage(), AT_LIMITS);
-        }
-
-        jcb.revert_children_usage_reservation(ONE);
-        assert_eq!(jcb.reserve_children_usage(ONE), Ok(()));
-        assert_eq!(reserved_children_usage(), AT_LIMITS);
-
-        jcb.revert_children_usage_reservation(AT_LIMITS + ONE);
-        assert_eq!(reserved_children_usage(), ChildJobUsage::default());
+        drop(holder);
+        assert_eq!(
+            tokio::time::timeout(WAIT_TIMEOUT, waiter).await??,
+            JobState::Running
+        );
+        assert_eq!(
+            tcb.child_reservations_usage().await,
+            (
+                ChildJobUsage {
+                    count: 1,
+                    size: create_test_child_submission(1).size(),
+                },
+                ChildJobUsage::default()
+            )
+        );
         Ok(())
     }
 
@@ -1601,8 +1803,10 @@ mod tests {
                 .succeed_task_instance(
                     execution_context.task_instance_id,
                     0,
-                    vec![vec![0u8; 4]],
-                    vec![create_test_prepared_child(0).await],
+                    create_test_checked_report(
+                        vec![vec![0u8; 4]],
+                        vec![create_test_child_submission(0)],
+                    ),
                 )
                 .await?;
             assert_eq!(state, JobState::Running, "Running to {to}");
@@ -1687,5 +1891,31 @@ mod tests {
 
         assert_eq!(child.get_ready_task_indices().await?, vec![0, 1]);
         Ok(())
+    }
+
+    /// # Returns
+    ///
+    /// The control block of the task `task_index` of `jcb`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `jcb` has no task `task_index`.
+    async fn task_control_block(jcb: &TestJcb, task_index: TaskIndex) -> SharedTaskControlBlock {
+        jcb.inner
+            .job_execution_state
+            .read()
+            .await
+            .task_graph
+            .get_task_control_block(task_index)
+            .expect("the job should have the task")
+    }
+
+    /// Polls `future` once.
+    ///
+    /// # Returns
+    ///
+    /// Whether `future` is pending.
+    async fn is_pending(mut future: Pin<&mut impl Future>) -> bool {
+        poll_fn(|context| Poll::Ready(future.as_mut().poll(context).is_pending())).await
     }
 }

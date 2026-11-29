@@ -1,0 +1,527 @@
+//! Success reports of a job's tasks, and their reservations against the job's per-job child limits.
+
+use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+
+use spider_core::types::id::TaskInstanceId;
+use spider_core::types::io::TaskOutput;
+use tokio::sync::Notify;
+use tokio::sync::futures::OwnedNotified;
+
+use crate::cache::error::InternalError;
+use crate::cache::error::ReportRejection;
+use crate::cache::tree::ChildJobUsage;
+use crate::job_submission::CompressedJobSubmission;
+use crate::limits::MAX_REPORT_CHILDREN_SIZE;
+use crate::limits::MAX_REPORT_OUTPUTS_SIZE;
+
+/// A success report of a task instance that is within the limits of one report.
+pub struct CheckedReport {
+    task_outputs: Vec<TaskOutput>,
+    children: Vec<CompressedJobSubmission>,
+    children_usage: ChildJobUsage,
+}
+
+impl CheckedReport {
+    /// Factory function.
+    ///
+    /// Checks a success report of a task instance against the limits of one report that don't
+    /// depend on the report's job.
+    ///
+    /// # Returns
+    ///
+    /// The checked report on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`ReportRejection::OutputsTooLarge`] if the outputs exceed [`MAX_REPORT_OUTPUTS_SIZE`].
+    /// * [`ReportRejection::ChildTooLarge`] if a child exceeds `max_child_size`.
+    /// * [`ReportRejection::ChildrenTooLarge`] if the children exceed [`MAX_REPORT_CHILDREN_SIZE`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the length of a task output doesn't fit in `u64`.
+    pub fn create(
+        task_outputs: Vec<TaskOutput>,
+        children: Vec<CompressedJobSubmission>,
+        max_child_size: u64,
+    ) -> Result<Self, ReportRejection> {
+        let outputs_size: u64 = task_outputs
+            .iter()
+            .map(|output| u64::try_from(output.len()).expect("`usize` always fits in `u64`"))
+            .sum();
+        if outputs_size > MAX_REPORT_OUTPUTS_SIZE {
+            return Err(ReportRejection::OutputsTooLarge {
+                size: outputs_size,
+                limit: MAX_REPORT_OUTPUTS_SIZE,
+            });
+        }
+        if let Some((index, child)) = children
+            .iter()
+            .enumerate()
+            .find(|(_, child)| child.size() > max_child_size)
+        {
+            return Err(ReportRejection::ChildTooLarge {
+                index,
+                size: child.size(),
+                limit: max_child_size,
+            });
+        }
+        let children_size: u64 = children.iter().map(CompressedJobSubmission::size).sum();
+        if children_size > MAX_REPORT_CHILDREN_SIZE {
+            return Err(ReportRejection::ChildrenTooLarge {
+                size: children_size,
+                limit: MAX_REPORT_CHILDREN_SIZE,
+            });
+        }
+        Ok(Self {
+            task_outputs,
+            children_usage: ChildJobUsage {
+                count: children.len(),
+                size: children_size,
+            },
+            children,
+        })
+    }
+
+    /// # Returns
+    ///
+    /// The usage of the report's children.
+    pub(super) const fn children_usage(&self) -> ChildJobUsage {
+        self.children_usage
+    }
+
+    /// Consumes the report and returns its outputs and its children.
+    ///
+    /// # Returns
+    ///
+    /// A tuple containing:
+    ///
+    /// * The report's task outputs.
+    /// * The report's children, in report order.
+    pub(super) fn into_parts(self) -> (Vec<TaskOutput>, Vec<CompressedJobSubmission>) {
+        (self.task_outputs, self.children)
+    }
+}
+
+/// The ledger of one job's children, counted against the job's per-job child limits: the children
+/// of its succeeded tasks, and the children of its success reports in flight.
+///
+/// A success report with children reserves room for them before it builds them, and commits the
+/// reservation once its task instance succeeds:
+///
+/// * Only the children of succeeded tasks can make a report fail its task instance.
+/// * A report that only the reports in flight leave no room for waits until one of them ends.
+/// * A copy of a report in flight is turned away.
+///
+/// The ledger isn't fair: a report that arrives later may take the room that a waiting report waits
+/// for. A waiting report is delayed by the reports in flight, never failed by them.
+#[derive(Default)]
+pub(super) struct ChildReservations {
+    state: Mutex<LedgerState>,
+    released: Arc<Notify>,
+}
+
+impl ChildReservations {
+    /// Reserves room for `children_usage`, the children of a success report of the task instance
+    /// `task_instance_id`.
+    ///
+    /// # Returns
+    ///
+    /// * [`Reservation::InFlight`] if a copy of the report holds a reservation.
+    /// * [`Reservation::OverLimits`] if the children of the job's succeeded tasks leave no room for
+    ///   the report's.
+    /// * [`Reservation::Wait`] if only the reports in flight leave no room for the report's
+    ///   children.
+    /// * [`Reservation::Reserved`] otherwise.
+    pub(super) fn reserve(
+        self: &Arc<Self>,
+        task_instance_id: TaskInstanceId,
+        children_usage: ChildJobUsage,
+    ) -> Reservation {
+        let mut state = self.lock();
+        if state.in_flight.contains_key(&task_instance_id) {
+            return Reservation::InFlight;
+        }
+        let committed_usage = state.committed + children_usage;
+        if !committed_usage.is_within_job_limits() {
+            return Reservation::OverLimits(committed_usage);
+        }
+        if !(committed_usage + state.in_flight_total).is_within_job_limits() {
+            let mut notified = Box::pin(Arc::clone(&self.released).notified_owned());
+            notified.as_mut().enable();
+            drop(state);
+            return Reservation::Wait(RoomWait { notified });
+        }
+        state.in_flight.insert(task_instance_id, children_usage);
+        state.in_flight_total = state.in_flight_total + children_usage;
+        state.debug_assert_invariant();
+        drop(state);
+        Reservation::Reserved(ReportReservation {
+            ledger: Some(Arc::clone(self)),
+            task_instance_id,
+            children_usage,
+        })
+    }
+
+    /// Releases the reservation of the report of the task instance `task_instance_id`, if any,
+    /// whose instance has left its task's instance pool.
+    pub(super) fn abandon(&self, task_instance_id: TaskInstanceId) {
+        let mut state = self.lock();
+        if state.release(task_instance_id) {
+            self.released.notify_waiters();
+        }
+        drop(state);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, LedgerState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+impl ChildReservations {
+    /// # Returns
+    ///
+    /// A tuple containing:
+    ///
+    /// * The usage of the children of the job's succeeded tasks.
+    /// * The usage of the children of the job's reports in flight.
+    pub(super) fn usage(&self) -> (ChildJobUsage, ChildJobUsage) {
+        let state = self.lock();
+        (state.committed, state.in_flight_total)
+    }
+}
+
+/// The outcome of [`ChildReservations::reserve`].
+pub(super) enum Reservation {
+    /// The report holds room for its children.
+    Reserved(ReportReservation),
+
+    /// A copy of the report holds a reservation, so the report is stale.
+    InFlight,
+
+    /// The children of the job's succeeded tasks leave no room for the report's, which would bring
+    /// the job's children to this usage.
+    OverLimits(ChildJobUsage),
+
+    /// Only the reports in flight leave no room for the report's children, so the report waits for
+    /// one of them to end, then tries again.
+    Wait(RoomWait),
+}
+
+/// The room that a success report's reservation holds for its children in its job's ledger.
+///
+/// Dropping the reservation releases the room.
+#[must_use = "dropping the reservation releases the room for the report's children"]
+pub(super) struct ReportReservation {
+    ledger: Option<Arc<ChildReservations>>,
+    task_instance_id: TaskInstanceId,
+    children_usage: ChildJobUsage,
+}
+
+impl ReportReservation {
+    /// # Returns
+    ///
+    /// The ID of the task instance whose report holds the reservation.
+    pub(super) const fn task_instance_id(&self) -> TaskInstanceId {
+        self.task_instance_id
+    }
+
+    /// Commits the reservation of a report whose task instance has succeeded, so that its children
+    /// count against the job's limits for as long as the job lives.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`InternalError::ChildReservationLost`] if the ledger no longer holds the reservation.
+    pub(super) fn commit(mut self) -> Result<(), InternalError> {
+        let Some(ledger) = self.ledger.take() else {
+            return Ok(());
+        };
+        let mut state = ledger.lock();
+        if !state.release(self.task_instance_id) {
+            return Err(InternalError::ChildReservationLost(self.task_instance_id));
+        }
+        state.committed = state.committed + self.children_usage;
+        state.debug_assert_invariant();
+        ledger.released.notify_waiters();
+        drop(state);
+        Ok(())
+    }
+}
+
+impl Drop for ReportReservation {
+    fn drop(&mut self) {
+        if let Some(ledger) = self.ledger.take() {
+            ledger.abandon(self.task_instance_id);
+        }
+    }
+}
+
+/// A wait of a success report for the reports in flight in its job's ledger to end.
+#[must_use = "a report that doesn't wait for room should not try to reserve again"]
+pub(super) struct RoomWait {
+    notified: Pin<Box<OwnedNotified>>,
+}
+
+impl RoomWait {
+    /// Waits until a report in flight in the ledger ends, by releasing or committing its
+    /// reservation, after the reservation attempt that returned this wait.
+    pub(super) async fn wait(self) {
+        self.notified.await;
+    }
+}
+
+#[derive(Default)]
+struct LedgerState {
+    committed: ChildJobUsage,
+    in_flight: HashMap<TaskInstanceId, ChildJobUsage>,
+    in_flight_total: ChildJobUsage,
+}
+
+impl LedgerState {
+    /// Removes the reservation of the report of the task instance `task_instance_id`, if any, from
+    /// the reports in flight.
+    ///
+    /// # Returns
+    ///
+    /// Whether the ledger held the reservation.
+    fn release(&mut self, task_instance_id: TaskInstanceId) -> bool {
+        let Some(children_usage) = self.in_flight.remove(&task_instance_id) else {
+            return false;
+        };
+        self.in_flight_total = self.in_flight_total - children_usage;
+        self.debug_assert_invariant();
+        true
+    }
+
+    fn debug_assert_invariant(&self) {
+        debug_assert!(
+            (self.committed + self.in_flight_total).is_within_job_limits(),
+            "the job's committed and in-flight children should stay within the limits of one job"
+        );
+        debug_assert_eq!(
+            self.in_flight_total,
+            self.in_flight
+                .values()
+                .fold(ChildJobUsage::default(), |total, usage| total + *usage),
+            "the in-flight total should be the sum of the reports in flight"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::limits::MAX_CHILDREN_PER_JOB;
+    use crate::limits::MAX_JOB_CHILDREN_SIZE;
+
+    const ONE: ChildJobUsage = ChildJobUsage { count: 1, size: 1 };
+    const AT_LIMITS: ChildJobUsage = ChildJobUsage {
+        count: MAX_CHILDREN_PER_JOB,
+        size: MAX_JOB_CHILDREN_SIZE,
+    };
+
+    /// # Returns
+    ///
+    /// The reservation of the report of the task instance `task_instance_id` with children of
+    /// `children_usage` in `ledger`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the report doesn't reserve room for its children.
+    fn reserved(
+        ledger: &Arc<ChildReservations>,
+        task_instance_id: TaskInstanceId,
+        children_usage: ChildJobUsage,
+    ) -> ReportReservation {
+        let Reservation::Reserved(reservation) = ledger.reserve(task_instance_id, children_usage)
+        else {
+            panic!("the report of task instance {task_instance_id} should reserve room");
+        };
+        reservation
+    }
+
+    /// # Returns
+    ///
+    /// The wait of the report of the task instance `task_instance_id` with children of
+    /// `children_usage` in `ledger`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the report doesn't wait for room.
+    fn waiting(
+        ledger: &Arc<ChildReservations>,
+        task_instance_id: TaskInstanceId,
+        children_usage: ChildJobUsage,
+    ) -> RoomWait {
+        let Reservation::Wait(room_wait) = ledger.reserve(task_instance_id, children_usage) else {
+            panic!("the report of task instance {task_instance_id} should wait for room");
+        };
+        room_wait
+    }
+
+    /// Asserts that the report of the task instance `task_instance_id` with children of
+    /// `children_usage` in `ledger` is over the job's limits, which its children would bring to
+    /// `expected`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the assertion fails.
+    fn assert_over_limits(
+        ledger: &Arc<ChildReservations>,
+        task_instance_id: TaskInstanceId,
+        children_usage: ChildJobUsage,
+        expected: ChildJobUsage,
+    ) {
+        let Reservation::OverLimits(usage) = ledger.reserve(task_instance_id, children_usage)
+        else {
+            panic!("the report of task instance {task_instance_id} should be over the limits");
+        };
+        assert_eq!(usage, expected);
+    }
+
+    /// # Returns
+    ///
+    /// Whether `room_wait` has ended, polled once.
+    async fn has_ended(room_wait: &mut RoomWait) -> bool {
+        poll_fn(|context| Poll::Ready(room_wait.notified.as_mut().poll(context).is_ready())).await
+    }
+
+    #[test]
+    fn reports_reserve_up_to_the_job_limits_and_commit_into_them() {
+        let ledger = Arc::new(ChildReservations::default());
+        let first = reserved(&ledger, 1, AT_LIMITS - ONE);
+        let second = reserved(&ledger, 2, ONE);
+        assert_eq!(ledger.usage(), (ChildJobUsage::default(), AT_LIMITS));
+
+        first
+            .commit()
+            .expect("the ledger should hold the reservation");
+        assert_eq!(ledger.usage(), (AT_LIMITS - ONE, ONE));
+        second
+            .commit()
+            .expect("the ledger should hold the reservation");
+        assert_eq!(ledger.usage(), (AT_LIMITS, ChildJobUsage::default()));
+    }
+
+    #[test]
+    fn only_the_children_of_succeeded_tasks_put_a_report_over_the_limits() {
+        let ledger = Arc::new(ChildReservations::default());
+        reserved(&ledger, 1, AT_LIMITS - ONE)
+            .commit()
+            .expect("the ledger should hold the reservation");
+        for over_limits in [
+            ChildJobUsage { count: 2, size: 0 },
+            ChildJobUsage { count: 0, size: 2 },
+        ] {
+            assert_over_limits(&ledger, 2, over_limits, AT_LIMITS - ONE + over_limits);
+        }
+        assert_eq!(ledger.usage(), (AT_LIMITS - ONE, ChildJobUsage::default()));
+
+        let in_flight = reserved(&ledger, 2, ONE);
+        let _room_wait = waiting(&ledger, 3, ONE);
+        assert_over_limits(&ledger, 3, ONE + ONE, AT_LIMITS + ONE);
+        drop(in_flight);
+        assert_eq!(ledger.usage(), (AT_LIMITS - ONE, ChildJobUsage::default()));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_reservation_ends_the_wait_and_leaves_its_room() {
+        let ledger = Arc::new(ChildReservations::default());
+        let in_flight = reserved(&ledger, 1, AT_LIMITS);
+        let mut room_wait = waiting(&ledger, 2, ONE);
+        assert!(!has_ended(&mut room_wait).await);
+
+        drop(in_flight);
+        assert!(has_ended(&mut room_wait).await);
+        assert_eq!(
+            ledger.usage(),
+            (ChildJobUsage::default(), ChildJobUsage::default())
+        );
+        let _reservation = reserved(&ledger, 2, ONE);
+    }
+
+    #[tokio::test]
+    async fn a_committed_reservation_ends_the_wait_and_keeps_its_room() {
+        let ledger = Arc::new(ChildReservations::default());
+        let in_flight = reserved(&ledger, 1, AT_LIMITS - ONE);
+        let mut room_wait = waiting(&ledger, 2, ONE + ONE);
+        in_flight
+            .commit()
+            .expect("the ledger should hold the reservation");
+        assert!(has_ended(&mut room_wait).await);
+        assert_over_limits(&ledger, 2, ONE + ONE, AT_LIMITS + ONE);
+
+        let ledger = Arc::new(ChildReservations::default());
+        let in_flight = reserved(&ledger, 1, ONE);
+        let other_in_flight = reserved(&ledger, 3, ONE);
+        let mut room_wait = waiting(&ledger, 2, AT_LIMITS - ONE);
+        in_flight
+            .commit()
+            .expect("the ledger should hold the reservation");
+        assert!(has_ended(&mut room_wait).await);
+        let mut room_wait = waiting(&ledger, 2, AT_LIMITS - ONE);
+        drop(other_in_flight);
+        assert!(has_ended(&mut room_wait).await);
+        let _reservation = reserved(&ledger, 2, AT_LIMITS - ONE);
+        assert_eq!(ledger.usage(), (ONE, AT_LIMITS - ONE));
+    }
+
+    #[test]
+    fn a_copy_of_a_report_in_flight_is_turned_away() {
+        let ledger = Arc::new(ChildReservations::default());
+        let in_flight = reserved(&ledger, 1, ONE);
+        for children_usage in [ChildJobUsage::default(), ONE, AT_LIMITS] {
+            assert!(
+                matches!(ledger.reserve(1, children_usage), Reservation::InFlight),
+                "a copy with children of {children_usage:?} should be turned away"
+            );
+        }
+        assert_eq!(ledger.usage(), (ChildJobUsage::default(), ONE));
+
+        in_flight
+            .commit()
+            .expect("the ledger should hold the reservation");
+        let _reservation = reserved(&ledger, 1, ONE);
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_reservation_ends_the_wait_and_counts_nothing() {
+        let ledger = Arc::new(ChildReservations::default());
+        let abandoned = reserved(&ledger, 1, AT_LIMITS);
+        let mut room_wait = waiting(&ledger, 2, ONE);
+
+        ledger.abandon(1);
+        assert!(has_ended(&mut room_wait).await);
+        assert_eq!(
+            ledger.usage(),
+            (ChildJobUsage::default(), ChildJobUsage::default())
+        );
+        let reservation = reserved(&ledger, 2, ONE);
+
+        let mut room_wait = waiting(&ledger, 3, AT_LIMITS);
+        drop(abandoned);
+        assert!(!has_ended(&mut room_wait).await);
+        assert_eq!(ledger.usage(), (ChildJobUsage::default(), ONE));
+        let lost = reserved(&ledger, 1, ONE);
+        ledger.abandon(1);
+        assert!(
+            matches!(lost.commit(), Err(InternalError::ChildReservationLost(1))),
+            "an abandoned reservation should not commit"
+        );
+        assert_eq!(ledger.usage(), (ChildJobUsage::default(), ONE));
+        drop(reservation);
+    }
+}

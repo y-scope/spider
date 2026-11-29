@@ -32,6 +32,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
+use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::tree::TreeControlBlock;
@@ -48,7 +49,6 @@ use crate::limits::MAX_REPORT_OUTPUTS_SIZE;
 use crate::state::JobCache;
 use crate::state::JobCacheGcHandle;
 use crate::state::StorageServerError;
-use crate::state::error::ReportRejection;
 use crate::state::service::ServiceState;
 use crate::state::service::ServiceStateParams;
 use crate::state::service::test_utils::TEST_SESSION_ID;
@@ -1047,6 +1047,89 @@ async fn a_report_with_outputs_over_the_limit_fails_the_task_instance() -> anyho
         assert_eq!(db.outputs.get(&job_id).map(|stored| stored.clone()), None);
         assert!(!service.inner.shutdown_handle.is_fatal());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_report_of_a_task_not_in_the_job_is_stale_and_not_fatal() -> anyhow::Result<()> {
+    let service = create_test_service();
+    let (compressed_serialized_task_graph, compressed_serialized_task_graph_input) =
+        create_test_job_submission();
+    let job_id = service
+        .register_job(
+            ResourceGroupId::random(),
+            compressed_serialized_task_graph,
+            compressed_serialized_task_graph_input,
+        )
+        .await?;
+    service.start_job(job_id).await?;
+    let context = service
+        .create_task_instance(
+            TEST_SESSION_ID,
+            job_id,
+            TaskId::Index(0),
+            ExecutionManagerId::random(),
+        )
+        .await?;
+    let over_limit_outputs =
+        TaskOutputsSerializer::from_tuple(&(vec![
+            0u8;
+            usize::try_from(MAX_REPORT_OUTPUTS_SIZE)? + 1
+        ],))?;
+
+    for (what, serialized_outputs, children) in [
+        ("a rejected report", over_limit_outputs, Vec::new()),
+        (
+            "a report without children",
+            create_test_serialized_outputs(),
+            Vec::new(),
+        ),
+        (
+            "a report with children",
+            create_test_serialized_outputs(),
+            vec![create_test_child_submission(0)],
+        ),
+    ] {
+        let result = service
+            .succeed_task_instance(
+                TEST_SESSION_ID,
+                job_id,
+                context.task_instance_id,
+                1,
+                serialized_outputs,
+                children,
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(StorageServerError::Cache(CacheError::StaleState(
+                    StaleStateError::TaskNotFound(1)
+                )))
+            ),
+            "{what} of a task not in the job gave {result:?}"
+        );
+    }
+    let result = service
+        .fail_task_instance(
+            TEST_SESSION_ID,
+            job_id,
+            context.task_instance_id,
+            TaskId::Index(1),
+            "failed".to_owned(),
+        )
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(StorageServerError::Cache(CacheError::StaleState(
+                StaleStateError::TaskNotFound(1)
+            )))
+        ),
+        "a failure of a task not in the job gave {result:?}"
+    );
+    assert_eq!(service.get_job_state(job_id).await?, JobState::Running);
+    assert!(!service.inner.shutdown_handle.is_fatal());
     Ok(())
 }
 

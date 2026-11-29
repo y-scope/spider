@@ -31,6 +31,7 @@ use spider_core::types::resource_group::ExternalResourceGroupCredentials;
 use spider_core::types::scheduler::RegisteredScheduler;
 use spider_utils::shutdown::ShutdownHandle;
 
+use crate::cache::CheckedReport;
 use crate::cache::error::InternalError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::task::PreparedChild;
@@ -575,6 +576,21 @@ pub fn create_test_task_graph_input_with_num_inputs(num_inputs: usize) -> TaskGr
 
 /// # Returns
 ///
+/// A success report with `task_outputs` and `children`, with no limit on the size of a child.
+///
+/// # Panics
+///
+/// Panics if the report is over a limit of one report.
+pub fn create_test_checked_report(
+    task_outputs: Vec<TaskOutput>,
+    children: Vec<CompressedJobSubmission>,
+) -> CheckedReport {
+    CheckedReport::create(task_outputs, children, u64::MAX)
+        .expect("the report should be within the limits of one report")
+}
+
+/// # Returns
+///
 /// The submission of a child job with [`create_test_task_graph`]'s task graph, whose only
 /// positional input is the msgpack serialization of a 4-byte array of `input_byte`.
 ///
@@ -668,6 +684,16 @@ pub async fn create_test_prepared_children(num_children: u8) -> Vec<PreparedChil
         children.push(create_test_prepared_child(input_byte).await);
     }
     children
+}
+
+/// # Returns
+///
+/// The submissions of [`create_test_child_submission`] for the input bytes from `0` to
+/// `num_children - 1`, in order.
+pub fn create_test_child_submissions(num_children: u8) -> Vec<CompressedJobSubmission> {
+    (0..num_children)
+        .map(create_test_child_submission)
+        .collect()
 }
 
 pub async fn create_test_jcb(job_id: JobId) -> (TestJcb, EventReceivers) {

@@ -18,7 +18,7 @@ use spider_storage::limits::MAX_JOB_CHILDREN_SIZE;
 use spider_storage::limits::MAX_REPORT_CHILDREN_SIZE;
 use spider_storage::limits::MAX_REPORT_OUTPUTS_SIZE;
 use spider_storage::state::StorageServerError;
-use spider_storage::state::error::ReportRejection;
+use spider_storage::cache::error::ReportRejection;
 use spider_storage::test_hooks::HookAction;
 use spider_storage::test_hooks::HookCount;
 use spider_storage::test_hooks::HookFilter;
