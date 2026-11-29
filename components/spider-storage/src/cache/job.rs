@@ -468,7 +468,8 @@ impl<
     ///   * No incomplete tasks remain while new ready tasks are generated.
     /// * Forwards [`Self::reserve_and_prepare_children`]'s return values on failure.
     /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
-    /// * Forwards [`SharedTaskControlBlock::succeed_task_instance`]'s return values on failure.
+    /// * Forwards [`SharedTaskControlBlock::succeed_task_instance_without_children`]'s return
+    ///   values on failure.
     /// * Forwards [`SharedTaskControlBlock::succeed_reserved_task_instance`]'s return values on
     ///   failure.
     /// * Forwards [`JobControlBlock::hit_hook`]'s return values on failure.
@@ -505,7 +506,7 @@ impl<
                 job.task_graph
                     .get_task_control_block(task_index)
                     .ok_or(StaleStateError::TaskNotFound(task_index))?
-                    .succeed_task_instance(
+                    .succeed_task_instance_without_children(
                         task_instance_id,
                         task_outputs,
                         new_partial_mutation_guard,

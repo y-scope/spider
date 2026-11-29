@@ -456,7 +456,7 @@ impl SharedTaskControlBlock {
     /// Returns an error if:
     ///
     /// * Forwards [`Self::succeed`]'s return values on failure.
-    pub async fn succeed_task_instance<'guard>(
+    pub async fn succeed_task_instance_without_children<'guard>(
         &self,
         instance_id: TaskInstanceId,
         task_outputs: Vec<TaskOutput>,
@@ -520,8 +520,8 @@ impl SharedTaskControlBlock {
     /// Resets the task control block to the initial state.
     pub async fn reset(&self) {
         let mut tcb = self.inner.lock().await;
-        let instance_ids: Vec<_> = tcb.base.instance_pool.drain().collect();
-        for instance_id in instance_ids {
+        let tcb = &mut *tcb;
+        for instance_id in tcb.base.instance_pool.drain() {
             tcb.child_reservations.abandon(instance_id);
         }
         tcb.base.retry_counter.reset();
@@ -589,7 +589,7 @@ impl SharedTaskControlBlock {
     /// none and releases its reservation.
     ///
     /// `new_partial_mutation_guard`, `hooks` and `context` are used as in
-    /// [`Self::succeed_task_instance`].
+    /// [`Self::succeed_task_instance_without_children`].
     ///
     /// # Type Parameters
     ///
@@ -868,7 +868,7 @@ impl SharedTaskControlBlock {
     ///
     /// * The usage of the children of the job's succeeded tasks.
     /// * The usage of the children of the job's reports in flight.
-    pub(crate) async fn child_reservations_usage(&self) -> (ChildJobUsage, ChildJobUsage) {
+    pub(super) async fn child_reservations_usage(&self) -> (ChildJobUsage, ChildJobUsage) {
         self.inner.lock().await.child_reservations.usage()
     }
 }
@@ -1441,7 +1441,8 @@ mod tests {
     /// Returns an error if:
     ///
     /// * Forwards [`SharedTaskControlBlock::reserve_children`]'s return values on failure.
-    /// * Forwards [`SharedTaskControlBlock::succeed_task_instance`]'s return values on failure.
+    /// * Forwards [`SharedTaskControlBlock::succeed_task_instance_without_children`]'s return
+    ///   values on failure.
     /// * Forwards [`SharedTaskControlBlock::succeed_reserved_task_instance`]'s return values on
     ///   failure.
     ///
@@ -1459,7 +1460,7 @@ mod tests {
             || PartialMutationGuard::new(&shutdown_handle, JobId::random());
         let hooks = TestHooks::default();
         let (ready_task_indices, partial_mutation_guard) = if prepared_children.is_empty() {
-            tcb.succeed_task_instance(
+            tcb.succeed_task_instance_without_children(
                 id,
                 task_outputs,
                 new_partial_mutation_guard,
@@ -1811,7 +1812,8 @@ mod tests {
     ///
     /// # Returns
     ///
-    /// Forwards [`SharedTaskControlBlock::succeed_task_instance`]'s return values.
+    /// Forwards [`SharedTaskControlBlock::succeed_task_instance_without_children`]'s return
+    /// values.
     async fn register_verify_and_succeed(
         task_graph: &TaskGraph,
         task_index: TaskIndex,
@@ -1844,7 +1846,8 @@ mod tests {
     ///
     /// # Returns
     ///
-    /// Forwards [`SharedTaskControlBlock::succeed_task_instance`]'s return values.
+    /// Forwards [`SharedTaskControlBlock::succeed_task_instance_without_children`]'s return
+    /// values.
     async fn spawn_register_verify_and_succeed(
         tcb: SharedTaskControlBlock,
         barrier: Arc<tokio::sync::Barrier>,

@@ -20,8 +20,8 @@ use crate::test_hooks::HookPoint;
 /// Selects the hits a hook fires on. An unset field matches anything.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HookFilter {
-    pub job_id: Option<JobId>,
-    pub task_instance_id: Option<TaskInstanceId>,
+    job_id: Option<JobId>,
+    task_instance_id: Option<TaskInstanceId>,
 }
 
 impl HookFilter {
