@@ -5,6 +5,8 @@ use spider_utils::wire::WireError;
 
 use crate::db::DbError;
 use crate::job_submission::JobSubmissionError;
+use crate::limits::MAX_CHILDREN_PER_JOB;
+use crate::limits::MAX_JOB_CHILDREN_SIZE;
 
 /// Enums for all possible errors that can occur in a cache operation.
 #[derive(thiserror::Error, Debug)]
@@ -71,6 +73,14 @@ pub enum InternalError {
     #[error("job {0:?} would change twice in one round")]
     JobChangedTwiceInRound(JobId),
 
+    /// A broken invariant: the committer's [`PendingQueue::take_events`] orders every round by
+    /// [`TreeEventKind::round_rank`].
+    ///
+    /// [`PendingQueue::take_events`]: crate::state::tree_committer::PendingQueue::take_events
+    /// [`TreeEventKind::round_rank`]: crate::cache::tree::TreeEventKind::round_rank
+    #[error("the round's events are out of order: cancels first, then failures, then the rest")]
+    RoundOutOfOrder,
+
     #[error("the round's event that registers the children of job {0:?} differs from its plan")]
     RegistrationMismatch(JobId),
 
@@ -92,6 +102,26 @@ pub enum InternalError {
 
     #[error("job {0:?} is cancelled, but it is not the root of its tree")]
     NonRootCancelled(JobId),
+
+    /// A broken invariant: [`ServiceState::succeed_task_instance`] reserves every report's children
+    /// against the limits of one job (see [`SharedJobControlBlock::reserve_children_usage`]) before
+    /// it stores them.
+    ///
+    /// [`ServiceState::succeed_task_instance`]:
+    ///     crate::state::ServiceState::succeed_task_instance
+    /// [`SharedJobControlBlock::reserve_children_usage`]:
+    ///     crate::cache::job::SharedJobControlBlock::reserve_children_usage
+    #[error(
+        "job {job_id:?} registers {count} child jobs of {size} bytes, over the limits of \
+         {count_limit} child jobs and {size_limit} bytes per job",
+        count_limit = MAX_CHILDREN_PER_JOB,
+        size_limit = MAX_JOB_CHILDREN_SIZE
+    )]
+    ChildrenOverJobLimits {
+        job_id: JobId,
+        count: usize,
+        size: u64,
+    },
 
     #[error("task index out of bound")]
     TaskIndexOutOfBound,

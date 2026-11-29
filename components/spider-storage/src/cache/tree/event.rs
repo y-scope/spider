@@ -86,6 +86,21 @@ impl TreeEventKind {
     pub const fn ensure_accepts(&self, state: JobState) -> Result<(), StaleStateError> {
         self.state_requirement().ensure_met(state)
     }
+
+    /// # Returns
+    ///
+    /// The rank of an event of this kind in the order of a round.
+    #[must_use]
+    pub(crate) const fn round_rank(&self) -> RoundRank {
+        match self {
+            Self::CancelRoot => RoundRank::Cancel,
+            Self::TerminalFailure { .. } => RoundRank::Failure,
+            Self::Start { .. }
+            | Self::RegularTasksDone { .. }
+            | Self::CommitDone
+            | Self::CleanupDone => RoundRank::Regular,
+        }
+    }
 }
 
 impl fmt::Debug for TreeEventKind {
@@ -108,6 +123,18 @@ impl fmt::Debug for TreeEventKind {
             Self::CommitDone | Self::CleanupDone | Self::CancelRoot => f.write_str(name),
         }
     }
+}
+
+/// The rank of an event in the order of a round: every [`TreeEventKind::CancelRoot`] first, then
+/// every [`TreeEventKind::TerminalFailure`], then the other events.
+///
+/// The ranks compare in the order of their discriminants, which is the order of a round.
+#[repr(u8)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub enum RoundRank {
+    Cancel = 0,
+    Failure = 1,
+    Regular = 2,
 }
 
 /// The lane of a task: whether it is a regular, commit or cleanup task of its job.
@@ -275,6 +302,7 @@ mod tests {
     use strum::IntoEnumIterator;
 
     use super::ChildJobUsage;
+    use super::RoundRank;
     use crate::cache::error::StaleStateError;
     use crate::cache::task::PreparedChild;
     use crate::cache::tree::Lane;
@@ -353,6 +381,29 @@ mod tests {
                 };
                 assert!(is_expected, "{kind:?} in {state} gave {result:?}");
             }
+        }
+    }
+
+    #[test]
+    fn round_rank_ranks_a_cancel_first_then_a_failure_then_the_rest() {
+        for (kind, expected_rank) in [
+            (TreeEventKind::CancelRoot, RoundRank::Cancel),
+            (failure(Lane::Regular, "boom"), RoundRank::Failure),
+            (start(), RoundRank::Regular),
+            (
+                TreeEventKind::RegularTasksDone {
+                    outputs: Vec::new(),
+                    children: Vec::new(),
+                },
+                RoundRank::Regular,
+            ),
+            (TreeEventKind::CommitDone, RoundRank::Regular),
+            (TreeEventKind::CleanupDone, RoundRank::Regular),
+        ] {
+            assert!(
+                kind.round_rank() == expected_rank,
+                "{kind:?} has the wrong round rank"
+            );
         }
     }
 
