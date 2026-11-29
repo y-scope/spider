@@ -73,6 +73,14 @@ pub enum InternalError {
     #[error("job {0:?} would change twice in one round")]
     JobChangedTwiceInRound(JobId),
 
+    /// A broken invariant: the committer's [`PendingQueue::take_events`] orders every round by
+    /// [`TreeEventKind::round_rank`].
+    ///
+    /// [`PendingQueue::take_events`]: crate::state::tree_committer::PendingQueue::take_events
+    /// [`TreeEventKind::round_rank`]: crate::cache::tree::TreeEventKind::round_rank
+    #[error("the round's events are out of order: cancels first, then failures, then the rest")]
+    RoundOutOfOrder,
+
     #[error("the round's event that registers the children of job {0:?} differs from its plan")]
     RegistrationMismatch(JobId),
 

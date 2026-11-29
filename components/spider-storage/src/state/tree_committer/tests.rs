@@ -13,6 +13,7 @@ use crate::cache::task::PreparedChild;
 use crate::cache::tree::Lane;
 use crate::cache::tree::TreeControlBlock;
 use crate::cache::tree::TreeEvent;
+use crate::cache::tree::TreeEventKind;
 use crate::db::DbError;
 use crate::inbound_queue::CleanupTaskMarker;
 use crate::inbound_queue::InboundQueueEntry;

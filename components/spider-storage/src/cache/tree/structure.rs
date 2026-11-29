@@ -47,6 +47,11 @@ impl TreeStructure {
     /// [`MAX_ROUND_PAYLOAD`](crate::limits::MAX_ROUND_PAYLOAD) after the payload of the round's
     /// earlier events.
     ///
+    /// `events` must be in the order of a round, by
+    /// [`TreeEventKind::round_rank`](crate::cache::tree::TreeEventKind::round_rank): every cancel,
+    /// then every terminal failure, then the other events. Out of that order, a cancel's or a
+    /// failure's abort could change a job that an earlier event of the round changes.
+    ///
     /// # Type Parameters
     ///
     /// * `'event_lifetime` - The lifetime of the borrowed events of the round.
@@ -59,13 +64,21 @@ impl TreeStructure {
     ///
     /// Returns an error if:
     ///
+    /// * [`InternalError::RoundOutOfOrder`] if `events` are not in the order of a round.
     /// * [`InternalError::JobChangedTwiceInRound`] if an event would change a job that an earlier
     ///   event of the round changes.
     /// * Forwards [`RoundPlanner::plan_event`]'s return values on failure.
     pub fn plan_events<'event_lifetime>(
         &self,
-        events: impl IntoIterator<Item = &'event_lifetime TreeEvent>,
+        events: impl IntoIterator<Item = &'event_lifetime TreeEvent, IntoIter: Clone>,
     ) -> Result<Plan, InternalError> {
+        let events = events.into_iter();
+        if !events
+            .clone()
+            .is_sorted_by_key(|event| event.kind.round_rank())
+        {
+            return Err(InternalError::RoundOutOfOrder);
+        }
         let mut round_planner = RoundPlanner::new(self);
         for event in events {
             if let Admission::JobConflict(job_id) = round_planner.plan_event(event)? {
@@ -1069,10 +1082,10 @@ mod tests {
                 vec![event(2, TreeEventKind::CancelRoot)],
             ),
             (
-                "a child that an earlier event of the round fails",
+                "a child that an earlier cancel of the round aborts",
                 tree_with_children([2]),
                 vec![
-                    event(2, failure(Lane::Regular, "boom")),
+                    root_event(TreeEventKind::CancelRoot),
                     event(2, TreeEventKind::CancelRoot),
                 ],
             ),
@@ -1366,30 +1379,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_after_a_siblings_success_in_one_round_fails_the_tree_without_a_conflict()
-    -> anyhow::Result<()> {
-        let plan = tree_with_children([2, 3]).plan_events(&[
-            event(2, registration(Vec::new())),
-            event(3, failure(Lane::Regular, "boom")),
-        ])?;
-        assert_eq!(
-            plan.updates
-                .iter()
-                .map(|update| (update.job_id.get(), update.to))
-                .collect::<Vec<_>>(),
-            [
-                (2, JobState::Succeeded),
-                (3, JobState::Failed),
-                (ROOT_ID.get(), JobState::Failed),
-            ]
-        );
-        assert_eq!(plan.num_active_children, HashMap::from([(ROOT_ID, 1)]));
-        Ok(())
-    }
-
-    #[test]
-    fn a_cancel_and_a_failure_in_one_round_apply_whichever_is_planned_first() -> anyhow::Result<()>
-    {
+    fn a_failure_after_a_cancel_in_one_round_is_stale_for_the_aborted_job() -> anyhow::Result<()> {
         let plan = tree_with_children([2, 3]).plan_events(&[
             root_event(TreeEventKind::CancelRoot),
             event(2, failure(Lane::Regular, "boom")),
@@ -1421,41 +1411,6 @@ mod tests {
             [
                 (ROOT_ID.get(), JobState::CleanupReady),
                 (2, JobState::Cancelled),
-                (3, JobState::Cancelled),
-            ]
-        );
-
-        let plan = tree_with_children([2, 3]).plan_events(&[
-            event(2, failure(Lane::Regular, "boom")),
-            root_event(TreeEventKind::CancelRoot),
-        ])?;
-        assert!(
-            matches!(
-                plan.outcomes.as_slice(),
-                [
-                    RoundOutcome::Planned {
-                        outcome: TreeEventOutcome::Applied(JobState::Failed),
-                        ..
-                    },
-                    RoundOutcome::Planned {
-                        outcome: TreeEventOutcome::Stale(StaleStateError::JobAlreadyTerminated(
-                            JobState::Failed
-                        )),
-                        ..
-                    },
-                ]
-            ),
-            "a failure before a cancel gave {:?}",
-            plan.outcomes
-        );
-        assert_eq!(
-            plan.updates
-                .iter()
-                .map(|update| (update.job_id.get(), update.to))
-                .collect::<Vec<_>>(),
-            [
-                (2, JobState::Failed),
-                (ROOT_ID.get(), JobState::Failed),
                 (3, JobState::Cancelled),
             ]
         );
@@ -1579,7 +1534,7 @@ mod tests {
     }
 
     #[test]
-    fn a_round_is_planned_in_the_given_order_however_many_events_it_has() {
+    fn a_round_plans_every_event_however_many_it_has() {
         let stale_commits =
             std::iter::repeat_with(|| TreeEventKind::CommitDone).take(MAX_EVENTS_PER_ROUND);
         let plan = plan_root_events(
@@ -1588,42 +1543,78 @@ mod tests {
                 has_cleanup: true,
                 ..PLAIN_NODE
             },
-            [failure(Lane::Regular, "boom"), TreeEventKind::CancelRoot]
-                .into_iter()
-                .chain(stale_commits),
+            std::iter::once(TreeEventKind::CancelRoot).chain(stale_commits),
         );
-        let (planned, stale) = plan.outcomes.split_at(2);
+        let (planned, stale) = plan.outcomes.split_at(1);
         assert!(
             matches!(
                 planned,
-                [
-                    RoundOutcome::Planned {
-                        outcome: TreeEventOutcome::Applied(JobState::Failed),
-                        ..
-                    },
-                    RoundOutcome::Planned {
-                        outcome: TreeEventOutcome::Stale(StaleStateError::JobAlreadyTerminated(
-                            JobState::Failed
-                        )),
-                        ..
-                    },
-                ]
+                [RoundOutcome::Planned {
+                    outcome: TreeEventOutcome::Applied(JobState::CleanupReady),
+                    ..
+                }]
             ),
-            "a failure given before a cancel gave {planned:?}"
+            "a cancel given first gave {planned:?}"
         );
         assert_eq!(stale.len(), MAX_EVENTS_PER_ROUND);
         assert!(
             stale.iter().all(|outcome| matches!(
                 outcome,
                 RoundOutcome::Planned {
-                    outcome: TreeEventOutcome::Stale(StaleStateError::JobAlreadyTerminated(
-                        JobState::Failed
-                    )),
+                    outcome: TreeEventOutcome::Stale(StaleStateError::JobNoLongerCommitReady),
                     ..
                 }
             )),
-            "every event after the round's first two should be planned stale"
+            "every event after the round's cancel should be planned stale"
         );
+    }
+
+    #[tokio::test]
+    async fn a_round_out_of_order_is_an_internal_error() {
+        for (description, events) in [
+            (
+                "a registration before a sibling's failure",
+                vec![
+                    event(2, registration(create_test_prepared_children(1).await)),
+                    event(3, failure(Lane::Regular, "boom")),
+                ],
+            ),
+            (
+                "a success before a sibling's failure",
+                vec![
+                    event(2, registration(Vec::new())),
+                    event(3, failure(Lane::Regular, "boom")),
+                ],
+            ),
+            (
+                "a failure before a cancel",
+                vec![
+                    event(2, failure(Lane::Regular, "boom")),
+                    root_event(TreeEventKind::CancelRoot),
+                ],
+            ),
+            (
+                "a regular event before a cancel",
+                vec![
+                    event(2, registration(Vec::new())),
+                    root_event(TreeEventKind::CancelRoot),
+                ],
+            ),
+            (
+                "a failure after a cancel and a regular event",
+                vec![
+                    root_event(TreeEventKind::CancelRoot),
+                    event(2, registration(Vec::new())),
+                    event(3, failure(Lane::Regular, "boom")),
+                ],
+            ),
+        ] {
+            let result = tree_with_children([2, 3]).plan_events(&events);
+            assert!(
+                matches!(result, Err(InternalError::RoundOutOfOrder)),
+                "{description} gave {result:?}"
+            );
+        }
     }
 
     #[test]

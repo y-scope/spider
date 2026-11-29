@@ -39,7 +39,6 @@ use crate::cache::error::CacheError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::tree::EventReceivers;
 use crate::cache::tree::Pending;
-use crate::cache::tree::TreeEventKind;
 use crate::cache::tree::TreeEventOutcome;
 use crate::cache::tree::TreeEventReply;
 use crate::db::InternalJobOrchestration;
@@ -131,25 +130,31 @@ impl PendingQueue {
         }
     }
 
-    /// Takes the events of the next round, at most [`MAX_EVENTS_PER_ROUND`], in this order: every
-    /// queued [`TreeEventKind::CancelRoot`], then the queued [`TreeEventKind::TerminalFailure`]s,
-    /// then the regular events, each in its channel's order.
+    /// Takes the events of the next round, at most [`MAX_EVENTS_PER_ROUND`], ordered by
+    /// [`TreeEventKind::round_rank`] as [`TreeStructure::plan_events`] requires:
+    ///
+    /// * Every queued [`TreeEventKind::CancelRoot`] comes first.
+    /// * The queued [`TreeEventKind::TerminalFailure`]s come next.
+    /// * The regular events come last.
+    /// * The events of one rank keep their channel's order.
     ///
     /// # Returns
     ///
     /// The taken events, in that order.
+    ///
+    /// [`TreeEventKind::round_rank`]: crate::cache::tree::TreeEventKind::round_rank
+    /// [`TreeStructure::plan_events`]: crate::cache::tree::TreeStructure::plan_events
+    /// [`TreeEventKind::CancelRoot`]: crate::cache::tree::TreeEventKind::CancelRoot
+    /// [`TreeEventKind::TerminalFailure`]: crate::cache::tree::TreeEventKind::TerminalFailure
     fn take_events(&mut self) -> Vec<Pending> {
-        let (mut cancels, mut failures): (VecDeque<Pending>, VecDeque<Pending>) =
-            std::mem::take(&mut self.fast_forward)
-                .into_iter()
-                .partition(|pending| matches!(pending.event.kind, TreeEventKind::CancelRoot));
+        self.fast_forward
+            .make_contiguous()
+            .sort_by_key(|pending| pending.event.kind.round_rank());
         let mut events = Vec::new();
-        for queue in [&mut cancels, &mut failures, &mut self.regular] {
+        for queue in [&mut self.fast_forward, &mut self.regular] {
             let num_taken = queue.len().min(MAX_EVENTS_PER_ROUND - events.len());
             events.extend(queue.drain(..num_taken));
         }
-        cancels.append(&mut failures);
-        self.fast_forward = cancels;
         events
     }
 

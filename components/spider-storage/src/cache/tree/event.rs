@@ -63,6 +63,21 @@ impl TreeEventKind {
 
     /// # Returns
     ///
+    /// The rank of an event of this kind in the order of a round.
+    #[must_use]
+    pub const fn round_rank(&self) -> RoundRank {
+        match self {
+            Self::CancelRoot => RoundRank::Cancel,
+            Self::TerminalFailure { .. } => RoundRank::Failure,
+            Self::Start { .. }
+            | Self::RegularTasksDone { .. }
+            | Self::CommitDone
+            | Self::CleanupDone => RoundRank::Regular,
+        }
+    }
+
+    /// # Returns
+    ///
     /// The job state that an event of this kind requires.
     #[must_use]
     pub const fn state_requirement(&self) -> StateRequirement {
@@ -108,6 +123,18 @@ impl fmt::Debug for TreeEventKind {
             Self::CommitDone | Self::CleanupDone | Self::CancelRoot => f.write_str(name),
         }
     }
+}
+
+/// The rank of an event in the order of a round: every [`TreeEventKind::CancelRoot`] first, then
+/// every [`TreeEventKind::TerminalFailure`], then the other events.
+///
+/// The ranks compare in the order of their discriminants, which is the order of a round.
+#[repr(u8)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub enum RoundRank {
+    Cancel = 0,
+    Failure = 1,
+    Regular = 2,
 }
 
 /// The lane of a task: whether it is a regular, commit or cleanup task of its job.

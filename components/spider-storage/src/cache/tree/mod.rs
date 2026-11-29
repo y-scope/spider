@@ -18,6 +18,7 @@ pub use control_block::Pending;
 pub use control_block::TreeControlBlock;
 pub use event::ChildJobUsage;
 pub use event::Lane;
+pub use event::RoundRank;
 pub use event::StateRequirement;
 pub use event::TreeEvent;
 pub use event::TreeEventKind;
