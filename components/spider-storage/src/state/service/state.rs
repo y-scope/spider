@@ -1091,7 +1091,7 @@ impl<
     ///
     /// # Returns
     ///
-    /// A pair on success, containing:
+    /// A tuple on success, containing:
     ///
     /// * The prepared children, in report order.
     /// * The children usage reserved for them, which the caller reverts if they are not stored.

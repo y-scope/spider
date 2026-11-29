@@ -25,7 +25,7 @@ impl TreeControlBlock {
     ///
     /// # Returns
     ///
-    /// A pair, containing:
+    /// A tuple containing:
     ///
     /// * The control block of a new tree, whose refused events resolve to
     ///   [`CacheError::ServiceStopping`] once `shutdown_handle` is cancelled.

@@ -97,6 +97,8 @@ impl TaskContext {
     ///
     /// # Returns
     ///
+    /// A tuple containing:
+    ///
     /// * The task context.
     /// * The receiver for the context's child job submissions.
     pub(crate) fn from_raw(raw: CoreTaskContext) -> (Self, ChildJobSubmissionReceiver) {
@@ -263,6 +265,8 @@ mod tests {
     }
 
     /// # Returns
+    ///
+    /// A tuple containing:
     ///
     /// * A context with valid metadata for the given task kind.
     /// * The receiver for its child job submissions.

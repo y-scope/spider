@@ -1550,7 +1550,10 @@ impl CommitSnapshot {
 ///
 /// # Returns
 ///
-/// The task graph and its inputs.
+/// A tuple containing:
+///
+/// * The task graph.
+/// * The task graph's inputs.
 ///
 /// # Panics
 ///

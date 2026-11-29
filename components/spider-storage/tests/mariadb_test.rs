@@ -48,7 +48,10 @@ const TEST_UPDATED_SCHEDULER_PORT: u16 = 6789;
 ///
 /// # Returns
 ///
-/// Forwards `build_flat_task_graph`'s return values.
+/// A tuple containing:
+///
+/// * The submitted task graph.
+/// * The corresponding job inputs.
 fn single_task_graph() -> (SubmittedTaskGraph, TaskGraphInput) {
     build_flat_task_graph(1, TEST_INPUT_PAYLOAD_SIZE, false, false)
 }

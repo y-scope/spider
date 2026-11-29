@@ -306,7 +306,7 @@ impl CoreFixture {
 
     /// # Returns
     ///
-    /// A tuple containing the core's per-lane counts of buffered tasks:
+    /// A tuple containing:
     ///
     /// * The number of buffered regular tasks.
     /// * The number of buffered commit tasks.

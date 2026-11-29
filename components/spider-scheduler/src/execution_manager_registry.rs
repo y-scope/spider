@@ -416,7 +416,11 @@ mod tests {
     ///
     /// # Returns
     ///
-    /// The same tuple as [`build_registry`].
+    /// A tuple containing:
+    ///
+    /// * The registry.
+    /// * The receiver end of the re-schedule queue.
+    /// * The registry-level cancellation token.
     fn build_test_registry() -> (
         ExecutionManagerRegistry,
         UnboundedReceiver<TaskAssignment>,

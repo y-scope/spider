@@ -70,7 +70,7 @@ async fn register_and_start_job(service: &TestServiceState) -> JobId {
 ///
 /// # Returns
 ///
-/// A pair, containing:
+/// A tuple containing:
 ///
 /// * The ID of the job.
 /// * The ID of the task instance.
@@ -97,7 +97,7 @@ async fn start_job_with_instance(service: &TestServiceState) -> (JobId, TaskInst
 ///
 /// # Returns
 ///
-/// A pair, containing:
+/// A tuple containing:
 ///
 /// * The ID of the job.
 /// * The ID of the task instance.
