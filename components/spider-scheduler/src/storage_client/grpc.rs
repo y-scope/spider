@@ -203,8 +203,10 @@ fn poll_ready_tasks_request(
 
 /// # Returns
 ///
-/// [`storage::PollReadyTasksResponse`] converted into
-/// [`Result<(SessionId, Vec<InboundEntry>), StorageClientError>`].
+/// A tuple on success, containing:
+///
+/// * The session ID of `response`'s ready tasks.
+/// * `response`'s ready tasks, each converted into an [`InboundEntry`].
 fn poll_ready_tasks_response_to_result(
     response: storage::PollReadyTasksResponse,
 ) -> Result<(SessionId, Vec<InboundEntry>), StorageClientError> {
@@ -218,8 +220,10 @@ fn poll_ready_tasks_response_to_result(
 
 /// # Returns
 ///
-/// [`storage::ReadyTasks`] converted into
-/// [`Result<(SessionId, Vec<InboundEntry>), StorageClientError>`].
+/// A tuple on success, containing:
+///
+/// * The session ID of `tasks`.
+/// * The tasks of `tasks`, each converted into an [`InboundEntry`].
 fn ready_tasks_to_result(
     tasks: storage::ReadyTasks,
 ) -> Result<(SessionId, Vec<InboundEntry>), StorageClientError> {

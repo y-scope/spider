@@ -674,7 +674,7 @@ impl TaskGraph {
     ///
     /// # Returns
     ///
-    /// A pair consisting of:
+    /// A tuple on success, containing:
     ///
     /// * A vector of input data-flow dependency indices.
     /// * A vector of parent task indices.

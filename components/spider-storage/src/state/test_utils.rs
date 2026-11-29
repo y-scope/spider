@@ -676,8 +676,11 @@ pub async fn create_test_jcb(job_id: JobId) -> (TestJcb, EventReceivers) {
 
 /// # Returns
 ///
-/// A JCB of `job_id` whose task graph is [`create_test_task_graph_with_independent_tasks`]'s graph
-/// of `num_tasks` tasks, with the receivers of its tree's events.
+/// A tuple containing:
+///
+/// * A JCB of `job_id` whose task graph is [`create_test_task_graph_with_independent_tasks`]'s
+///   graph of `num_tasks` tasks.
+/// * The receivers of its tree's events.
 ///
 /// # Panics
 ///
