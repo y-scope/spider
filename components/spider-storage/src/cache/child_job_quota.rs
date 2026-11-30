@@ -13,8 +13,8 @@ use crate::job_submission::JobSubmissionError;
 use crate::limits::MAX_CHILDREN_PER_JOB;
 use crate::limits::MAX_JOB_CHILDREN_DECOMPRESSED_SIZE;
 use crate::limits::MAX_JOB_CHILDREN_SIZE;
-use crate::limits::MAX_REPORT_CHILDREN_SIZE;
 use crate::limits::MAX_REPORT_OUTPUTS_SIZE;
+use crate::limits::MAX_TASK_CHILDREN_SIZE;
 
 /// A success report of a task instance that is within the limits of one report.
 pub struct CheckedSuccessReport {
@@ -38,7 +38,7 @@ impl CheckedSuccessReport {
     ///
     /// * [`ReportRejection::OutputsTooLarge`] if the outputs exceed [`MAX_REPORT_OUTPUTS_SIZE`].
     /// * [`ReportRejection::ChildTooLarge`] if a child exceeds `max_child_size`.
-    /// * [`ReportRejection::ChildrenTooLarge`] if the children exceed [`MAX_REPORT_CHILDREN_SIZE`].
+    /// * [`ReportRejection::ChildrenTooLarge`] if the children exceed [`MAX_TASK_CHILDREN_SIZE`].
     ///
     /// # Panics
     ///
@@ -70,10 +70,10 @@ impl CheckedSuccessReport {
             });
         }
         let children_size: u64 = children.iter().map(CompressedJobSubmission::size).sum();
-        if children_size > MAX_REPORT_CHILDREN_SIZE {
+        if children_size > MAX_TASK_CHILDREN_SIZE {
             return Err(ReportRejection::ChildrenTooLarge {
                 size: children_size,
-                limit: MAX_REPORT_CHILDREN_SIZE,
+                limit: MAX_TASK_CHILDREN_SIZE,
             });
         }
         Ok(Self {
@@ -362,7 +362,7 @@ mod tests {
                 MAX_CHILD_SIZE,
             ),
             (Vec::new(), vec![1, MAX_CHILD_SIZE], MAX_CHILD_SIZE),
-            (Vec::new(), vec![MAX_REPORT_CHILDREN_SIZE - 1, 1], u64::MAX),
+            (Vec::new(), vec![MAX_TASK_CHILDREN_SIZE - 1, 1], u64::MAX),
         ] {
             let (task_outputs, checked_children) =
                 checked_report(&output_sizes, &child_sizes, max_child_size)?.into_parts();
@@ -418,12 +418,12 @@ mod tests {
             result.err()
         );
 
-        let result = checked_report(&[], &[MAX_REPORT_CHILDREN_SIZE, 1], u64::MAX);
+        let result = checked_report(&[], &[MAX_TASK_CHILDREN_SIZE, 1], u64::MAX);
         assert!(
             matches!(
                 result,
-                Err(ReportRejection::ChildrenTooLarge { size, limit: MAX_REPORT_CHILDREN_SIZE })
-                    if size == MAX_REPORT_CHILDREN_SIZE + 1
+                Err(ReportRejection::ChildrenTooLarge { size, limit: MAX_TASK_CHILDREN_SIZE })
+                    if size == MAX_TASK_CHILDREN_SIZE + 1
             ),
             "children one byte over the limit gave {:?}",
             result.err()
