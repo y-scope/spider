@@ -456,7 +456,7 @@ mod tests {
     ///
     /// # Returns
     ///
-    /// A pair, containing:
+    /// A tuple containing:
     ///
     /// * The round's plan, without its outcomes.
     /// * The outcome of the event.

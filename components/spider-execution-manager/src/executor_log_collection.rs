@@ -50,7 +50,7 @@ impl ExecutorLogHandle {
 ///
 /// # Returns
 ///
-/// A pair containing:
+/// A tuple containing:
 ///
 /// * A handle for sending log lines to the actor.
 /// * The spawned actor's [`JoinHandle`].

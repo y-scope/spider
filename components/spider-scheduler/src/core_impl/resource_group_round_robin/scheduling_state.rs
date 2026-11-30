@@ -162,7 +162,10 @@ impl RgSchedulingState {
     ///
     /// # Returns
     ///
-    /// The job and task the published assignment carries on success.
+    /// A tuple on success, containing:
+    ///
+    /// * The job the published assignment carries.
+    /// * The task the published assignment carries.
     ///
     /// # Errors
     ///
@@ -447,7 +450,10 @@ mod tests {
         ///
         /// # Returns
         ///
-        /// The job and task the published assignment carries, on success.
+        /// A tuple on success, containing:
+        ///
+        /// * The job the published assignment carries.
+        /// * The task the published assignment carries.
         ///
         /// # Errors
         ///
