@@ -529,7 +529,7 @@ pub fn create_test_task_graph_with_termination_tasks(
     let mut task_graph = SubmittedTaskGraph::new(commit_task, cleanup_task)
         .expect("task graph creation should succeed");
     task_graph
-        .insert_task(create_test_task_descriptor())
+        .insert_task(create_test_task_descriptor(ExecutionPolicy::default()))
         .expect("task insertion should succeed");
     task_graph
 }
@@ -537,19 +537,8 @@ pub fn create_test_task_graph_with_termination_tasks(
 /// # Returns
 ///
 /// A task graph of `num_tasks` independent tasks, each like [`create_test_task_graph`]'s only task.
-///
-/// # Panics
-///
-/// Panics if the task graph creation or a task insertion fails.
 pub fn create_test_task_graph_with_independent_tasks(num_tasks: usize) -> SubmittedTaskGraph {
-    let mut task_graph =
-        SubmittedTaskGraph::new(None, None).expect("task graph creation should succeed");
-    for _ in 0..num_tasks {
-        task_graph
-            .insert_task(create_test_task_descriptor())
-            .expect("task insertion should succeed");
-    }
-    task_graph
+    create_test_task_graph_with_execution_policy(num_tasks, &ExecutionPolicy::default())
 }
 
 /// # Returns
@@ -729,16 +718,31 @@ pub async fn create_test_jcb(job_id: JobId) -> (TestJcb, EventReceivers) {
 /// * A JCB of `job_id` whose task graph is [`create_test_task_graph_with_independent_tasks`]'s
 ///   graph of `num_tasks` tasks.
 /// * The receivers of its tree's events.
-///
-/// # Panics
-///
-/// Panics if the JCB creation fails.
 pub async fn create_test_jcb_with_independent_tasks(
     job_id: JobId,
     num_tasks: usize,
 ) -> (TestJcb, EventReceivers) {
+    create_test_jcb_with_execution_policy(job_id, num_tasks, &ExecutionPolicy::default()).await
+}
+
+/// # Returns
+///
+/// A tuple containing:
+///
+/// * A JCB of `job_id` whose task graph is [`create_test_task_graph_with_execution_policy`]'s graph
+///   of `num_tasks` tasks with `execution_policy`.
+/// * The receivers of its tree's events.
+///
+/// # Panics
+///
+/// Panics if the JCB creation fails.
+pub async fn create_test_jcb_with_execution_policy(
+    job_id: JobId,
+    num_tasks: usize,
+    execution_policy: &ExecutionPolicy,
+) -> (TestJcb, EventReceivers) {
     let job_submission = create_validated_submission(
-        create_test_task_graph_with_independent_tasks(num_tasks),
+        create_test_task_graph_with_execution_policy(num_tasks, execution_policy),
         create_test_task_graph_input_with_num_inputs(num_tasks),
     );
     let (tree, receivers) = TreeControlBlock::new(ShutdownHandle::new());
@@ -768,15 +772,38 @@ pub async fn is_pending(mut future: Pin<&mut impl Future>) -> bool {
 
 /// # Returns
 ///
-/// The descriptor of a test task with one bytes input and one bytes output, and no input sources.
-fn create_test_task_descriptor() -> TaskDescriptor {
+/// A task graph of `num_tasks` independent tasks, each like [`create_test_task_graph`]'s only task
+/// but with `execution_policy`.
+///
+/// # Panics
+///
+/// Panics if the task graph creation or a task insertion fails.
+fn create_test_task_graph_with_execution_policy(
+    num_tasks: usize,
+    execution_policy: &ExecutionPolicy,
+) -> SubmittedTaskGraph {
+    let mut task_graph =
+        SubmittedTaskGraph::new(None, None).expect("task graph creation should succeed");
+    for _ in 0..num_tasks {
+        task_graph
+            .insert_task(create_test_task_descriptor(execution_policy.clone()))
+            .expect("task insertion should succeed");
+    }
+    task_graph
+}
+
+/// # Returns
+///
+/// The descriptor of a test task with `execution_policy`, one bytes input and one bytes output, and
+/// no input sources.
+fn create_test_task_descriptor(execution_policy: ExecutionPolicy) -> TaskDescriptor {
     let bytes_type = DataTypeDescriptor::Value(ValueTypeDescriptor::bytes());
     TaskDescriptor {
         tdl_context: TdlContext {
             package: "test_pkg".to_owned(),
             task_func: "test_fn".to_owned(),
         },
-        execution_policy: Some(ExecutionPolicy::default()),
+        execution_policy: Some(execution_policy),
         inputs: vec![bytes_type.clone()],
         outputs: vec![bytes_type],
         input_sources: None,

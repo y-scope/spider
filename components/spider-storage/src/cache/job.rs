@@ -27,6 +27,7 @@ use crate::cache::error::InternalError;
 use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
 use crate::cache::task::PreparedChild;
+use crate::cache::task::SharedTaskControlBlock;
 use crate::cache::task::TaskGraph;
 use crate::cache::tree::Lane;
 use crate::cache::tree::TreeControlBlock;
@@ -461,6 +462,8 @@ impl<
     ///
     /// Returns an error if:
     ///
+    /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
+    /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
     /// * Forwards [`Self::prepare_children`]'s return values on failure.
     /// * Forwards [`Self::commit_task_instance_success`]'s return values on failure.
     pub async fn succeed_task_instance(
@@ -469,27 +472,25 @@ impl<
         task_index: TaskIndex,
         report: CheckedSuccessReport,
     ) -> Result<JobState, CacheError> {
+        let tcb = self
+            .inner
+            .job_execution_state
+            .read_running()
+            .await?
+            .task_graph
+            .get_task_control_block(task_index)
+            .ok_or(InternalError::TaskIndexOutOfBound)?;
         let (task_outputs, reported_children) = report.into_parts();
         let prepared_children = if reported_children.is_empty() {
             None
         } else {
             Some(
-                self.prepare_children(
-                    task_instance_id,
-                    task_index,
-                    &task_outputs,
-                    reported_children,
-                )
-                .await?,
+                self.prepare_children(task_instance_id, &tcb, &task_outputs, reported_children)
+                    .await?,
             )
         };
-        self.commit_task_instance_success(
-            task_instance_id,
-            task_index,
-            task_outputs,
-            prepared_children,
-        )
-        .await
+        self.commit_task_instance_success(task_instance_id, &tcb, task_outputs, prepared_children)
+            .await
     }
 
     /// Marks the commit task instance as succeeded and transitions the job to
@@ -806,7 +807,8 @@ impl<
     ///
     /// * The report locks the job's child job quota, waiting for the job's other reports with
     ///   children that arrived earlier to end. It waits holding no other lock.
-    /// * The report is admitted if its task instance can still succeed with it.
+    /// * The report is admitted if the job is still running and the task instance can still succeed
+    ///   with it.
     /// * The children are checked against the job's per-job child limits.
     /// * The children are decoded on the blocking pool, then built.
     ///
@@ -819,7 +821,6 @@ impl<
     /// Returns an error if:
     ///
     /// * [`ReportRejection::TooDeep`] if the children would be deeper than [`MAX_DEPTH`].
-    /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
     /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
     /// * Forwards [`SharedTaskControlBlock::ensure_task_instance_succeedable`]'s return values on
     ///   failure.
@@ -831,7 +832,7 @@ impl<
     async fn prepare_children(
         &self,
         task_instance_id: TaskInstanceId,
-        task_index: TaskIndex,
+        tcb: &SharedTaskControlBlock,
         task_outputs: &[TaskOutput],
         reported_children: ReportedChildren,
     ) -> Result<PreparedChildren<'_>, CacheError> {
@@ -845,14 +846,10 @@ impl<
             .into());
         }
         let child_job_quota_guard = jcb.child_job_quota.lock().await;
-        jcb.job_execution_state
-            .read_running()
-            .await?
-            .task_graph
-            .get_task_control_block(task_index)
-            .ok_or(InternalError::TaskIndexOutOfBound)?
-            .ensure_task_instance_succeedable(task_instance_id, task_outputs.len())
+        let job = jcb.job_execution_state.read_running().await?;
+        tcb.ensure_task_instance_succeedable(task_instance_id, task_outputs.len())
             .await?;
+        drop(job);
         jcb.hit_hook(
             HookPoint::TaskSuccessBeforeChildrenBuild,
             Some(task_instance_id),
@@ -875,7 +872,6 @@ impl<
     ///
     /// Returns an error if:
     ///
-    /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
     /// * [`InternalError::TaskGraphCorrupted`] if:
     ///   * The job's count of incomplete tasks is already 0.
     ///   * No incomplete tasks remain while new ready tasks are generated.
@@ -888,22 +884,18 @@ impl<
     async fn commit_task_instance_success(
         &self,
         task_instance_id: TaskInstanceId,
-        task_index: TaskIndex,
+        tcb: &SharedTaskControlBlock,
         task_outputs: Vec<TaskOutput>,
         prepared_children: Option<PreparedChildren<'_>>,
     ) -> Result<JobState, CacheError> {
         let jcb = &self.inner;
         let job = jcb.job_execution_state.read_running().await?;
-        let tcb = job
-            .task_graph
-            .get_task_control_block(task_index)
-            .ok_or(InternalError::TaskIndexOutOfBound)?;
         let (ready_task_indices, partial_mutation_guard) = tcb
             .succeed_task_instance(
                 task_instance_id,
                 task_outputs,
                 prepared_children,
-                || jcb.partial_mutation_guard(TaskId::Index(task_index), task_instance_id),
+                || jcb.partial_mutation_guard(TaskId::Index(tcb.index()), task_instance_id),
                 &jcb.hooks,
                 || jcb.hook_context(Some(task_instance_id)),
             )
@@ -1546,18 +1538,19 @@ mod tests {
     use std::pin::pin;
 
     use spider_core::job::JobState;
+    use spider_core::task::ExecutionPolicy;
     use spider_core::types::id::JobId;
 
     use super::*;
     use crate::cache::error::CacheError;
     use crate::cache::error::InternalError;
-    use crate::cache::task::SharedTaskControlBlock;
     use crate::cache::tree::ChildJobUsage;
     use crate::state::test_utils::TestJcb;
     use crate::state::test_utils::create_test_checked_success_report;
     use crate::state::test_utils::create_test_child_submission;
     use crate::state::test_utils::create_test_child_submission_with_independent_tasks;
     use crate::state::test_utils::create_test_jcb;
+    use crate::state::test_utils::create_test_jcb_with_execution_policy;
     use crate::state::test_utils::create_test_jcb_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
     use crate::state::test_utils::create_test_prepared_child_from_submission;
@@ -1854,6 +1847,99 @@ mod tests {
             ChildJobUsage {
                 count: 1,
                 size: create_test_child_submission(2).size(),
+            }
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[tokio::test]
+    async fn a_report_with_children_is_stale_once_another_instance_of_its_task_succeeds()
+    -> anyhow::Result<()> {
+        const SUCCEEDED_TASK_INSTANCE_ID: TaskInstanceId = 1;
+        const STALE_TASK_INSTANCE_ID: TaskInstanceId = 2;
+        const OTHER_TASK_INSTANCE_ID: TaskInstanceId = 3;
+
+        let (jcb, _receivers) = create_test_jcb_with_execution_policy(
+            JOB_ID,
+            3,
+            &ExecutionPolicy {
+                max_num_instances: 2,
+                ..ExecutionPolicy::default()
+            },
+        )
+        .await;
+        jcb.apply_tree_state(JobState::Ready, JobState::Running)
+            .await?;
+        register_test_task_instance(&jcb, 0, SUCCEEDED_TASK_INSTANCE_ID).await?;
+        register_test_task_instance(&jcb, 0, STALE_TASK_INSTANCE_ID).await?;
+        register_test_task_instance(&jcb, 1, OTHER_TASK_INSTANCE_ID).await?;
+        let tcb = task_control_block(&jcb, 0).await;
+        let other_tcb = task_control_block(&jcb, 1).await;
+        let build_pause = jcb.inner.hooks.arm(
+            HookPoint::TaskSuccessBeforeChildrenBuild,
+            HookFilter::job(JOB_ID),
+            HookAction::Pause,
+            HookCount::Once,
+        );
+
+        let mut stale_report = pin!(jcb.succeed_task_instance(
+            STALE_TASK_INSTANCE_ID,
+            0,
+            create_test_checked_success_report(
+                vec![vec![0u8; 4]],
+                vec![create_test_child_submission(0)]
+            ),
+        ));
+        assert!(
+            is_pending(stale_report.as_mut()).await,
+            "the report should pause before it builds its children"
+        );
+        assert_eq!(build_pause.hits(), 1);
+        let succeeded_report = pin!(jcb.succeed_task_instance(
+            SUCCEEDED_TASK_INSTANCE_ID,
+            0,
+            create_test_checked_success_report(vec![vec![0u8; 4]], Vec::new()),
+        ));
+        assert_eq!(
+            tokio::time::timeout(WAIT_TIMEOUT, succeeded_report).await??,
+            JobState::Running
+        );
+
+        build_pause.release();
+        let result = tokio::time::timeout(WAIT_TIMEOUT, stale_report).await?;
+        assert!(
+            matches!(
+                result,
+                Err(CacheError::StaleState(
+                    StaleStateError::TaskAlreadyTerminated(TaskState::Succeeded)
+                ))
+            ),
+            "the paused report gave {result:?}"
+        );
+        assert_eq!(tcb.num_prepared_children().await, 0);
+        assert_eq!(
+            jcb.inner.child_job_quota.committed_usage(),
+            ChildJobUsage::default()
+        );
+        let other_report = pin!(jcb.succeed_task_instance(
+            OTHER_TASK_INSTANCE_ID,
+            1,
+            create_test_checked_success_report(
+                vec![vec![0u8; 4]],
+                vec![create_test_child_submission(1)]
+            ),
+        ));
+        assert_eq!(
+            tokio::time::timeout(WAIT_TIMEOUT, other_report).await??,
+            JobState::Running
+        );
+        assert_eq!(other_tcb.num_prepared_children().await, 1);
+        assert_eq!(
+            jcb.inner.child_job_quota.committed_usage(),
+            ChildJobUsage {
+                count: 1,
+                size: create_test_child_submission(1).size(),
             }
         );
         Ok(())

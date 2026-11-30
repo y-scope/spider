@@ -94,7 +94,7 @@ impl TaskGraph {
         for shared_tcb in &self.tasks {
             let tcb = shared_tcb.inner.lock().await;
             if matches!(tcb.base.state, TaskState::Ready) {
-                ready_task_indices.push(tcb.index);
+                ready_task_indices.push(shared_tcb.index);
             }
         }
         ready_task_indices
@@ -383,6 +383,7 @@ impl PreparedChild {
 /// manipulate task execution state.
 #[derive(Clone)]
 pub struct SharedTaskControlBlock {
+    index: TaskIndex,
     inner: Arc<tokio::sync::Mutex<TaskControlBlock>>,
 }
 
@@ -475,6 +476,11 @@ impl SharedTaskControlBlock {
     pub async fn is_terminal(&self) -> bool {
         let tcb = self.inner.lock().await;
         tcb.base.state.is_terminal()
+    }
+
+    #[must_use]
+    pub(super) const fn index(&self) -> TaskIndex {
+        self.index
     }
 
     /// Checks that the task instance `instance_id` can still succeed with a report of
@@ -592,7 +598,8 @@ impl SharedTaskControlBlock {
                     .into());
                 }
                 child_tcb.base.state = TaskState::Ready;
-                ready_child_indices.push(child_tcb.index);
+                drop(child_tcb);
+                ready_child_indices.push(child.index);
             }
             drop(tcb);
 
@@ -698,7 +705,6 @@ impl SharedTaskControlBlock {
                 retry_counter,
                 timeout_policy,
             },
-            index,
             num_parents,
             num_unfinished_parents: num_parents,
             children,
@@ -708,6 +714,7 @@ impl SharedTaskControlBlock {
         };
 
         Ok(Self {
+            index,
             inner: Arc::new(tokio::sync::Mutex::new(tcb)),
         })
     }
@@ -1149,7 +1156,6 @@ impl TaskControlBlockBase {
 /// to ensure that concurrent operations on the same task are properly serialized.
 struct TaskControlBlock {
     base: TaskControlBlockBase,
-    index: TaskIndex,
     num_parents: usize,
     num_unfinished_parents: usize,
     children: Vec<SharedTaskControlBlock>,
