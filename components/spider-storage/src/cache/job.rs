@@ -18,10 +18,10 @@ use spider_core::types::io::TaskOutput;
 use tokio::sync::RwLockReadGuard;
 use tokio::sync::RwLockWriteGuard;
 
-use crate::cache::child_job_quota::CheckedChildren;
 use crate::cache::child_job_quota::CheckedSuccessReport;
 use crate::cache::child_job_quota::ChildJobQuota;
 use crate::cache::child_job_quota::PreparedChildren;
+use crate::cache::child_job_quota::ReportedChildren;
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
 use crate::cache::error::ReportRejection;
@@ -469,8 +469,8 @@ impl<
         task_index: TaskIndex,
         report: CheckedSuccessReport,
     ) -> Result<JobState, CacheError> {
-        let (task_outputs, checked_children) = report.into_parts();
-        let prepared_children = if checked_children.is_empty() {
+        let (task_outputs, reported_children) = report.into_parts();
+        let prepared_children = if reported_children.is_empty() {
             None
         } else {
             Some(
@@ -478,7 +478,7 @@ impl<
                     task_instance_id,
                     task_index,
                     &task_outputs,
-                    checked_children,
+                    reported_children,
                 )
                 .await?,
             )
@@ -799,7 +799,7 @@ impl<
         Ok(())
     }
 
-    /// Prepares `checked_children`, the children of a success report with `task_outputs`, while no
+    /// Prepares `reported_children`, the children of a success report with `task_outputs`, while no
     /// other report with children of the job is in flight.
     ///
     /// The preparation proceeds as follows:
@@ -808,7 +808,7 @@ impl<
     ///   children that arrived earlier to end. It waits holding no other lock.
     /// * The report is admitted if its task instance can still succeed with it.
     /// * The children are checked against the job's per-job child limits.
-    /// * The children are decoded and validated on the blocking pool, then built.
+    /// * The children are decoded on the blocking pool, then built.
     ///
     /// # Returns
     ///
@@ -833,7 +833,7 @@ impl<
         task_instance_id: TaskInstanceId,
         task_index: TaskIndex,
         task_outputs: &[TaskOutput],
-        checked_children: CheckedChildren,
+        reported_children: ReportedChildren,
     ) -> Result<PreparedChildren<'_>, CacheError> {
         let jcb = &self.inner;
         let child_depth = jcb.depth + 1;
@@ -859,7 +859,7 @@ impl<
         )
         .await?;
         child_job_quota_guard
-            .prepare_children(checked_children)
+            .prepare_children(reported_children)
             .await
     }
 

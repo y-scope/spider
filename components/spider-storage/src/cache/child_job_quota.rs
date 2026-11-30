@@ -22,7 +22,7 @@ use crate::limits::MAX_TASK_CHILDREN_SIZE;
 /// A success report of a task instance that is within the limits of one report.
 pub struct CheckedSuccessReport {
     task_outputs: Vec<TaskOutput>,
-    checked_children: CheckedChildren,
+    reported_children: ReportedChildren,
 }
 
 impl CheckedSuccessReport {
@@ -81,7 +81,7 @@ impl CheckedSuccessReport {
         }
         Ok(Self {
             task_outputs,
-            checked_children: CheckedChildren {
+            reported_children: ReportedChildren {
                 usage: ChildJobUsage {
                     count: children.len(),
                     size: children_size,
@@ -98,19 +98,19 @@ impl CheckedSuccessReport {
     /// A tuple containing:
     ///
     /// * The report's task outputs.
-    /// * The report's checked children.
-    pub(super) fn into_parts(self) -> (Vec<TaskOutput>, CheckedChildren) {
-        (self.task_outputs, self.checked_children)
+    /// * The report's children.
+    pub(super) fn into_parts(self) -> (Vec<TaskOutput>, ReportedChildren) {
+        (self.task_outputs, self.reported_children)
     }
 }
 
-/// The children of a [`CheckedSuccessReport`], with their usage.
-pub(super) struct CheckedChildren {
+/// The children that a [`CheckedSuccessReport`] submits, still compressed, with their usage.
+pub(super) struct ReportedChildren {
     children: Vec<CompressedJobSubmission>,
     usage: ChildJobUsage,
 }
 
-impl CheckedChildren {
+impl ReportedChildren {
     /// # Returns
     ///
     /// Whether the report has no children.
@@ -118,7 +118,8 @@ impl CheckedChildren {
         self.children.is_empty()
     }
 
-    /// Decodes and validates the children in report order, stopping at the first invalid child.
+    /// Decompresses each child in report order and validates it into a [`ValidatedJobSubmission`],
+    /// stopping at the first invalid child.
     ///
     /// # Returns
     ///
@@ -132,7 +133,7 @@ impl CheckedChildren {
     ///   `max_decompressed_size` bytes.
     /// * [`ReportRejection::InvalidChild`] if [`ValidatedJobSubmission::create_bounded`] fails
     ///   otherwise for a child.
-    fn validate(
+    fn decode(
         self,
         max_decompressed_size: u64,
     ) -> Result<Vec<ValidatedJobSubmission>, ReportRejection> {
@@ -225,13 +226,13 @@ impl ChildJobQuota {
         if children.is_empty() {
             return None;
         }
-        let (_, checked_children) = CheckedSuccessReport::create(Vec::new(), children, u64::MAX)
+        let (_, reported_children) = CheckedSuccessReport::create(Vec::new(), children, u64::MAX)
             .expect("the report should be within the limits of one report")
             .into_parts();
         Some(
             self.lock()
                 .await
-                .prepare_children(checked_children)
+                .prepare_children(reported_children)
                 .await
                 .expect("the children should be prepared"),
         )
@@ -251,8 +252,8 @@ pub(super) struct ChildJobQuotaGuard<'quota> {
 }
 
 impl<'quota> ChildJobQuotaGuard<'quota> {
-    /// Checks `checked_children` against the job's per-job child limits, then decodes, validates
-    /// and builds every child.
+    /// Checks `reported_children` against the job's per-job child limits, then decodes and builds
+    /// every child.
     ///
     /// # Returns
     ///
@@ -263,17 +264,16 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
     /// Returns an error if:
     ///
     /// * [`ReportRejection::JobChildrenTooLarge`] if the children of the job's succeeded tasks
-    ///   leave no room for `checked_children`.
-    /// * [`CacheError::ServiceStopping`] if the runtime shuts down before the children are
-    ///   validated.
-    /// * [`InternalError::ChildValidationPanicked`] if validating the children panics.
-    /// * Forwards [`CheckedChildren::validate`]'s return values on failure.
+    ///   leave no room for `reported_children`.
+    /// * [`CacheError::ServiceStopping`] if the runtime shuts down before the children are decoded.
+    /// * [`InternalError::ChildDecodingPanicked`] if decoding the children panics.
+    /// * Forwards [`ReportedChildren::decode`]'s return values on failure.
     /// * Forwards [`PreparedChild::create`]'s return values on failure.
     pub(super) async fn prepare_children(
         self,
-        checked_children: CheckedChildren,
+        reported_children: ReportedChildren,
     ) -> Result<PreparedChildren<'quota>, CacheError> {
-        let usage = *self.committed_usage + checked_children.usage;
+        let usage = *self.committed_usage + reported_children.usage;
         if !usage.is_within_job_limits() {
             return Err(ReportRejection::JobChildrenTooLarge {
                 count: usage.count,
@@ -284,10 +284,10 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
             .into());
         }
         let validated_submissions = tokio::task::spawn_blocking(move || {
-            checked_children.validate(MAX_CHILD_JOB_DECOMPRESSED_SIZE)
+            reported_children.decode(MAX_CHILD_JOB_DECOMPRESSED_SIZE)
         })
         .await
-        .map_err(validation_join_error_to_cache_error)??;
+        .map_err(decoding_join_error_to_cache_error)??;
         let mut children = Vec::with_capacity(validated_submissions.len());
         for validated_submission in validated_submissions {
             // Building a child is CPU-bound and its awaits complete immediately, so without this
@@ -333,16 +333,16 @@ impl PreparedChildren<'_> {
 
 /// # Returns
 ///
-/// The cache error of `join_error`, the failure of the blocking task that validates a report's
+/// The cache error of `join_error`, the failure of the blocking task that decodes a report's
 /// children:
 ///
 /// * [`CacheError::ServiceStopping`] if the task was cancelled.
-/// * [`InternalError::ChildValidationPanicked`] if the task panicked.
-fn validation_join_error_to_cache_error(join_error: JoinError) -> CacheError {
+/// * [`InternalError::ChildDecodingPanicked`] if the task panicked.
+fn decoding_join_error_to_cache_error(join_error: JoinError) -> CacheError {
     if join_error.is_cancelled() {
         CacheError::ServiceStopping
     } else {
-        InternalError::ChildValidationPanicked(join_error).into()
+        InternalError::ChildDecodingPanicked(join_error).into()
     }
 }
 
@@ -410,7 +410,7 @@ mod tests {
             (Vec::new(), vec![1, MAX_CHILD_SIZE], MAX_CHILD_SIZE),
             (Vec::new(), vec![MAX_TASK_CHILDREN_SIZE - 1, 1], u64::MAX),
         ] {
-            let (task_outputs, checked_children) =
+            let (task_outputs, reported_children) =
                 checked_report(&output_sizes, &child_sizes, max_child_size)?.into_parts();
             assert_eq!(
                 task_outputs
@@ -420,14 +420,14 @@ mod tests {
                 output_sizes
             );
             assert_eq!(
-                checked_children.usage,
+                reported_children.usage,
                 ChildJobUsage {
                     count: child_sizes.len(),
                     size: child_sizes.iter().sum(),
                 }
             );
             assert_eq!(
-                checked_children
+                reported_children
                     .children
                     .iter()
                     .map(CompressedJobSubmission::size)
@@ -478,28 +478,27 @@ mod tests {
 
     /// # Returns
     ///
-    /// The checked children of a report with `children`.
+    /// The [`ReportedChildren`] of a report with `children`.
     ///
     /// # Panics
     ///
     /// Panics if the report is over a limit of one report.
-    fn checked_children(children: Vec<CompressedJobSubmission>) -> CheckedChildren {
-        let (_, checked_children) = CheckedSuccessReport::create(Vec::new(), children, u64::MAX)
+    fn reported_children(children: Vec<CompressedJobSubmission>) -> ReportedChildren {
+        let (_, reported_children) = CheckedSuccessReport::create(Vec::new(), children, u64::MAX)
             .expect("the report should be within the limits of one report")
             .into_parts();
-        checked_children
+        reported_children
     }
 
     #[tokio::test]
-    async fn a_failed_validation_task_maps_to_the_cache_error_of_its_failure() -> anyhow::Result<()>
-    {
+    async fn a_failed_decoding_task_maps_to_the_cache_error_of_its_failure() -> anyhow::Result<()> {
         const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
         type IsExpected = fn(&CacheError) -> bool;
 
         let mut cancelled_task = tokio::spawn(std::future::pending::<()>());
         cancelled_task.abort();
-        let mut panicked_task = tokio::spawn(async { panic!("validation panicked") });
+        let mut panicked_task = tokio::spawn(async { panic!("decoding panicked") });
         let cases: [(_, IsExpected); 2] = [
             (&mut cancelled_task, |cache_error| {
                 matches!(cache_error, CacheError::ServiceStopping)
@@ -507,7 +506,7 @@ mod tests {
             (&mut panicked_task, |cache_error| {
                 matches!(
                     cache_error,
-                    CacheError::Internal(InternalError::ChildValidationPanicked(join_error))
+                    CacheError::Internal(InternalError::ChildDecodingPanicked(join_error))
                         if join_error.is_panic()
                 )
             }),
@@ -516,7 +515,7 @@ mod tests {
             let join_error = tokio::time::timeout(JOIN_TIMEOUT, task)
                 .await?
                 .expect_err("the task should fail");
-            let cache_error = validation_join_error_to_cache_error(join_error);
+            let cache_error = decoding_join_error_to_cache_error(join_error);
             assert!(
                 is_expected(&cache_error),
                 "the task's failure gave {cache_error:?}"
@@ -534,13 +533,13 @@ mod tests {
             quota
                 .lock()
                 .await
-                .prepare_children(checked_children(create_test_child_submissions(2)))
+                .prepare_children(reported_children(create_test_child_submissions(2)))
                 .await?,
         );
         let result = quota
             .lock()
             .await
-            .prepare_children(checked_children(vec![
+            .prepare_children(reported_children(vec![
                 create_test_child_submission(0),
                 CompressedJobSubmission {
                     compressed_serialized_task_graph: vec![0],
@@ -565,7 +564,7 @@ mod tests {
         let committed_children = quota
             .lock()
             .await
-            .prepare_children(checked_children(create_test_child_submissions(2)))
+            .prepare_children(reported_children(create_test_child_submissions(2)))
             .await?
             .commit();
         assert_eq!(committed_children.len(), 2);
@@ -587,7 +586,7 @@ mod tests {
         let prepared_children = quota
             .lock()
             .await
-            .prepare_children(checked_children(create_test_child_submissions(2)))
+            .prepare_children(reported_children(create_test_child_submissions(2)))
             .await?;
         assert!(
             quota.committed_usage.try_lock().is_err(),
@@ -619,7 +618,7 @@ mod tests {
             let result = quota
                 .lock()
                 .await
-                .prepare_children(checked_children(create_test_child_submissions(2)))
+                .prepare_children(reported_children(create_test_child_submissions(2)))
                 .await
                 .map(drop);
             let over_limits = committed_usage
@@ -646,7 +645,7 @@ mod tests {
                 quota
                     .lock()
                     .await
-                    .prepare_children(checked_children(create_test_child_submissions(1)))
+                    .prepare_children(reported_children(create_test_child_submissions(1)))
                     .await?
                     .commit(),
             );
@@ -726,14 +725,14 @@ mod tests {
 
         let child = child_decompressing_to(MAX_DECOMPRESSED_SIZE);
         let validated_submissions =
-            checked_children(vec![child.clone(), child.clone()]).validate(MAX_DECOMPRESSED_SIZE)?;
+            reported_children(vec![child.clone(), child.clone()]).decode(MAX_DECOMPRESSED_SIZE)?;
         assert_eq!(validated_submissions.len(), 2);
 
-        let result = checked_children(vec![
+        let result = reported_children(vec![
             child,
             child_decompressing_to(MAX_DECOMPRESSED_SIZE + 1),
         ])
-        .validate(MAX_DECOMPRESSED_SIZE)
+        .decode(MAX_DECOMPRESSED_SIZE)
         .map(drop);
         assert!(
             matches!(
@@ -758,7 +757,7 @@ mod tests {
             quota
                 .lock()
                 .await
-                .prepare_children(checked_children(create_test_child_submissions(1)))
+                .prepare_children(reported_children(create_test_child_submissions(1)))
                 .await?
                 .commit(),
         );
@@ -771,7 +770,7 @@ mod tests {
         let result = quota
             .lock()
             .await
-            .prepare_children(checked_children(vec![
+            .prepare_children(reported_children(vec![
                 create_test_child_submission(0),
                 CompressedJobSubmission {
                     compressed_serialized_task_graph,

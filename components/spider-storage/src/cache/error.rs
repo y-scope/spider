@@ -133,8 +133,8 @@ pub enum InternalError {
     #[error("spawned handler body failed: {0}")]
     HandlerBodyFailed(String),
 
-    #[error("validating the child jobs of a success report panicked: {0}")]
-    ChildValidationPanicked(JoinError),
+    #[error("decoding the child jobs of a success report panicked: {0}")]
+    ChildDecodingPanicked(JoinError),
 
     #[cfg(feature = "test-hooks")]
     #[error("injected fault: {0}")]
