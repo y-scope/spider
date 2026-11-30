@@ -1538,6 +1538,7 @@ mod tests {
     use std::pin::pin;
 
     use spider_core::job::JobState;
+    #[cfg(feature = "test-hooks")]
     use spider_core::task::ExecutionPolicy;
     use spider_core::types::id::JobId;
 
@@ -1550,6 +1551,7 @@ mod tests {
     use crate::state::test_utils::create_test_child_submission;
     use crate::state::test_utils::create_test_child_submission_with_independent_tasks;
     use crate::state::test_utils::create_test_jcb;
+    #[cfg(feature = "test-hooks")]
     use crate::state::test_utils::create_test_jcb_with_execution_policy;
     use crate::state::test_utils::create_test_jcb_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
