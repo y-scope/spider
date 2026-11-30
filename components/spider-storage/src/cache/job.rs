@@ -477,7 +477,7 @@ impl<
                 self.prepare_children(
                     task_instance_id,
                     task_index,
-                    task_outputs.len(),
+                    &task_outputs,
                     checked_children,
                 )
                 .await?,
@@ -799,8 +799,8 @@ impl<
         Ok(())
     }
 
-    /// Prepares `checked_children`, the children of a success report with `num_task_outputs`
-    /// outputs, while no other report with children of the job is in flight.
+    /// Prepares `checked_children`, the children of a success report with `task_outputs`, while no
+    /// other report with children of the job is in flight.
     ///
     /// The preparation proceeds as follows:
     ///
@@ -832,7 +832,7 @@ impl<
         &self,
         task_instance_id: TaskInstanceId,
         task_index: TaskIndex,
-        num_task_outputs: usize,
+        task_outputs: &[TaskOutput],
         checked_children: CheckedChildren,
     ) -> Result<PreparedChildren<'_>, CacheError> {
         let jcb = &self.inner;
@@ -851,7 +851,7 @@ impl<
             .task_graph
             .get_task_control_block(task_index)
             .ok_or(InternalError::TaskIndexOutOfBound)?
-            .ensure_task_instance_succeedable(task_instance_id, num_task_outputs)
+            .ensure_task_instance_succeedable(task_instance_id, task_outputs.len())
             .await?;
         jcb.hit_hook(
             HookPoint::TaskSuccessBeforeChildrenBuild,
@@ -1668,7 +1668,7 @@ mod tests {
         );
         assert_eq!(tcb.num_prepared_children().await, 1);
         assert_eq!(
-            jcb.inner.child_job_quota.committed_usage().await,
+            jcb.inner.child_job_quota.committed_usage(),
             ChildJobUsage {
                 count: 1,
                 size: create_test_child_submission(0).size(),
@@ -1772,7 +1772,7 @@ mod tests {
             "a stale report should unlock the quota"
         );
         assert_eq!(
-            jcb.inner.child_job_quota.committed_usage().await,
+            jcb.inner.child_job_quota.committed_usage(),
             ChildJobUsage::default()
         );
         Ok(())
@@ -1849,7 +1849,7 @@ mod tests {
         );
         assert_eq!(queued_tcb.num_prepared_children().await, 1);
         assert_eq!(
-            jcb.inner.child_job_quota.committed_usage().await,
+            jcb.inner.child_job_quota.committed_usage(),
             ChildJobUsage {
                 count: 1,
                 size: create_test_child_submission(2).size(),

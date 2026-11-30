@@ -41,7 +41,10 @@ impl CheckedSuccessReport {
         children: Vec<CompressedJobSubmission>,
         max_child_size: u64,
     ) -> Result<Self, ReportRejection> {
-        let outputs_size: u64 = task_outputs.iter().map(|output| output.len() as u64).sum();
+        let outputs_size: u64 = task_outputs
+            .iter()
+            .map(|output| u64::try_from(output.len()).expect("`usize` should fit in `u64`"))
+            .sum();
         if outputs_size > MAX_REPORT_OUTPUTS_SIZE {
             return Err(ReportRejection::OutputsTooLarge {
                 size: outputs_size,
@@ -141,8 +144,15 @@ impl ChildJobQuota {
     /// # Returns
     ///
     /// The usage of the children of the job's succeeded tasks.
-    pub(super) async fn committed_usage(&self) -> ChildJobUsage {
-        *self.committed_usage.lock().await
+    ///
+    /// # Panics
+    ///
+    /// Panics if the quota is locked.
+    pub(super) fn committed_usage(&self) -> ChildJobUsage {
+        *self
+            .committed_usage
+            .try_lock()
+            .expect("the quota should be unlocked once its reports have ended")
     }
 
     /// Prepares `children` under the quota's lock, with no limit on the size of a child.
@@ -188,7 +198,7 @@ pub(super) struct ChildJobQuotaGuard<'quota> {
 
 impl<'quota> ChildJobQuotaGuard<'quota> {
     /// Checks `checked_children` against the job's per-job child limits, then decodes and builds
-    /// every child, yielding to the runtime between children.
+    /// every child.
     ///
     /// # Returns
     ///
@@ -426,7 +436,7 @@ mod tests {
             "an invalid child gave {:?}",
             result.err()
         );
-        assert_eq!(quota.committed_usage().await, ChildJobUsage::default());
+        assert_eq!(quota.committed_usage(), ChildJobUsage::default());
 
         let committed_children = quota
             .lock()
@@ -436,7 +446,7 @@ mod tests {
             .commit();
         assert_eq!(committed_children.len(), 2);
         assert_eq!(
-            quota.committed_usage().await,
+            quota.committed_usage(),
             ChildJobUsage {
                 count: 2,
                 size: 2 * child_size,
@@ -516,7 +526,7 @@ mod tests {
                 "children over a limit gave {:?}",
                 result.err()
             );
-            assert_eq!(quota.committed_usage().await, committed_usage);
+            assert_eq!(quota.committed_usage(), committed_usage);
 
             drop(
                 quota
@@ -527,7 +537,7 @@ mod tests {
                     .commit(),
             );
             assert_eq!(
-                quota.committed_usage().await,
+                quota.committed_usage(),
                 committed_usage
                     + ChildJobUsage {
                         count: 1,
