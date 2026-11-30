@@ -13,7 +13,7 @@ use strum::EnumCount;
 use strum::EnumIter;
 use strum::IntoEnumIterator;
 
-use crate::compression::decode_zstd_bytes;
+use crate::compression::decode_bounded_zstd_bytes;
 use crate::compression::encode_zstd_bytes;
 use crate::task::DataTypeDescriptor;
 use crate::task::Error;
@@ -418,7 +418,8 @@ impl TaskGraph {
         serde_json::from_str(json_str).map_err(Into::into)
     }
 
-    /// Loads a task graph from a zstd-compressed serialized task graph in JSON format.
+    /// Loads a task graph from a zstd-compressed serialized task graph in JSON format of at most
+    /// `max_json_size` bytes.
     ///
     /// # Returns
     ///
@@ -428,10 +429,10 @@ impl TaskGraph {
     ///
     /// Returns an error if:
     ///
-    /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
+    /// * Forwards [`decode_bounded_zstd_bytes`]'s return values on failure.
     /// * Forwards [`serde_json::from_slice`]'s return values on failure.
-    pub fn from_zstd_compressed_json(bytes: &[u8]) -> Result<Self, Error> {
-        let json = decode_zstd_bytes(bytes)?;
+    pub fn from_zstd_compressed_json(bytes: &[u8], max_json_size: u64) -> Result<Self, Error> {
+        let json = decode_bounded_zstd_bytes(bytes, max_json_size)?;
         serde_json::from_slice(&json).map_err(Error::from)
     }
 

@@ -319,6 +319,8 @@ mod tests {
     fn child_jobs_preserve_storage_encoding_and_order() -> anyhow::Result<()> {
         use spider_core::types::io::TaskGraphInput;
 
+        const MAX_DECOMPRESSED_SIZE: u64 = 1024 * 1024;
+
         let (ctx, receiver) = create_context(TaskId::Index(0));
         let graph = create_child_graph();
         let mut expected_inputs = Vec::new();
@@ -333,12 +335,16 @@ mod tests {
         assert_eq!(children.len(), expected_inputs.len());
         for (child, expected_input) in children.iter().zip(expected_inputs) {
             assert_eq!(
-                TaskGraph::from_zstd_compressed_json(&child.compressed_serialized_task_graph)?,
+                TaskGraph::from_zstd_compressed_json(
+                    &child.compressed_serialized_task_graph,
+                    MAX_DECOMPRESSED_SIZE
+                )?,
                 graph
             );
             assert_eq!(
                 TaskGraphInput::from_zstd_compressed_bytes(
-                    &child.compressed_serialized_job_inputs
+                    &child.compressed_serialized_job_inputs,
+                    MAX_DECOMPRESSED_SIZE
                 )?,
                 expected_input
             );

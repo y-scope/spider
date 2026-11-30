@@ -5,7 +5,7 @@ use serde::Serialize;
 use spider_utils::wire::WireError;
 use spider_utils::wire::WireFrameBuilder;
 
-use crate::compression::decode_zstd_bytes;
+use crate::compression::decode_bounded_zstd_bytes;
 use crate::compression::encode_zstd_bytes;
 use crate::compression::{self};
 
@@ -139,7 +139,7 @@ pub struct TaskGraphInput {
 
 impl TaskGraphInput {
     /// Loads a task graph input from its zstd-compressed serialized form produced by
-    /// [`Self::to_zstd_compressed_bytes`].
+    /// [`Self::to_zstd_compressed_bytes`], whose serialized form is at most `max_wire_size` bytes.
     ///
     /// # Returns
     ///
@@ -151,11 +151,14 @@ impl TaskGraphInput {
     ///
     /// * [`TaskGraphInputError::TrailingBytes`] if unexpected bytes follow the serialized
     ///   positional inputs.
-    /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
+    /// * Forwards [`decode_bounded_zstd_bytes`]'s return values on failure.
     /// * Forwards [`WireFrameBuilder::unframe_payload_slices`]'s return values on failure.
     /// * Forwards [`TaskGraphInputEntry::from_wire_payload`]'s return values on failure.
-    pub fn from_zstd_compressed_bytes(bytes: &[u8]) -> Result<Self, TaskGraphInputError> {
-        let wire_bytes = decode_zstd_bytes(bytes)?;
+    pub fn from_zstd_compressed_bytes(
+        bytes: &[u8],
+        max_wire_size: u64,
+    ) -> Result<Self, TaskGraphInputError> {
+        let wire_bytes = decode_bounded_zstd_bytes(bytes, max_wire_size)?;
         let (shared_input_payload_slices, remaining) =
             WireFrameBuilder::unframe_payload_slices(&wire_bytes)?;
         let (positional_input_slices, remaining) =
@@ -397,6 +400,9 @@ impl Default for TaskGraphInputBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compression::decode_zstd_bytes;
+
+    const MAX_TEST_WIRE_SIZE: u64 = 1024 * 1024;
 
     /// Frames the given shared input payloads and raw positional input payloads into two
     /// consecutive wire frames, independently of [`TaskGraphInput::to_zstd_compressed_bytes`].
@@ -474,7 +480,8 @@ mod tests {
         let compressed_bytes = task_graph_input.to_zstd_compressed_bytes()?;
         assert_eq!(decode_zstd_bytes(&compressed_bytes)?, expected_wire_bytes);
 
-        let decoded = TaskGraphInput::from_zstd_compressed_bytes(&compressed_bytes)?;
+        let decoded =
+            TaskGraphInput::from_zstd_compressed_bytes(&compressed_bytes, MAX_TEST_WIRE_SIZE)?;
         assert_eq!(decoded, task_graph_input);
         assert_eq!(
             decoded.get_shared_input_payload(first_shared_id),
@@ -499,6 +506,7 @@ mod tests {
 
         let decoded = TaskGraphInput::from_zstd_compressed_bytes(
             &task_graph_input.to_zstd_compressed_bytes()?,
+            MAX_TEST_WIRE_SIZE,
         )?;
         assert_eq!(decoded, task_graph_input);
         assert_eq!(decoded.get_num_shared_input_payloads(), 0);
@@ -518,6 +526,7 @@ mod tests {
 
         let decoded = TaskGraphInput::from_zstd_compressed_bytes(
             &task_graph_input.to_zstd_compressed_bytes()?,
+            MAX_TEST_WIRE_SIZE,
         )?;
         assert_eq!(decoded, task_graph_input);
         assert_eq!(decoded.get_num_shared_input_payloads(), 0);
@@ -535,6 +544,7 @@ mod tests {
 
         let decoded = TaskGraphInput::from_zstd_compressed_bytes(
             &task_graph_input.to_zstd_compressed_bytes()?,
+            MAX_TEST_WIRE_SIZE,
         )?;
         assert_eq!(decoded, task_graph_input);
         assert_eq!(decoded.get_positional_inputs(), &[]);
@@ -711,6 +721,7 @@ mod tests {
         let task_graph_input = builder.build();
         let decoded = TaskGraphInput::from_zstd_compressed_bytes(
             &task_graph_input.to_zstd_compressed_bytes()?,
+            MAX_TEST_WIRE_SIZE,
         )?;
 
         let encoded_shared_input = rmp_serde::to_vec(SHARED_INPUT)?;
@@ -735,8 +746,11 @@ mod tests {
         const UNKNOWN_TAG: u8 = u8::MAX;
 
         let wire_bytes = frame_task_graph_input(&[], &[&[UNKNOWN_TAG]]);
-        let err = TaskGraphInput::from_zstd_compressed_bytes(&encode_zstd_bytes(&wire_bytes)?)
-            .expect_err("unknown entry tag should be rejected");
+        let err = TaskGraphInput::from_zstd_compressed_bytes(
+            &encode_zstd_bytes(&wire_bytes)?,
+            MAX_TEST_WIRE_SIZE,
+        )
+        .expect_err("unknown entry tag should be rejected");
         assert!(matches!(
             err,
             TaskGraphInputError::UnknownEntryTag(UNKNOWN_TAG)
@@ -747,8 +761,11 @@ mod tests {
     #[test]
     fn decode_rejects_empty_entry() -> anyhow::Result<()> {
         let wire_bytes = frame_task_graph_input(&[], &[&[]]);
-        let err = TaskGraphInput::from_zstd_compressed_bytes(&encode_zstd_bytes(&wire_bytes)?)
-            .expect_err("empty entry should be rejected");
+        let err = TaskGraphInput::from_zstd_compressed_bytes(
+            &encode_zstd_bytes(&wire_bytes)?,
+            MAX_TEST_WIRE_SIZE,
+        )
+        .expect_err("empty entry should be rejected");
         assert!(matches!(err, TaskGraphInputError::EmptyEntry));
         Ok(())
     }
@@ -762,8 +779,11 @@ mod tests {
         ] {
             let entry = [&[EntryTag::SharedPayload as u8], body].concat();
             let wire_bytes = frame_task_graph_input(&[b"shared"], &[&entry]);
-            let err = TaskGraphInput::from_zstd_compressed_bytes(&encode_zstd_bytes(&wire_bytes)?)
-                .expect_err("shared entry with an invalid length should be rejected");
+            let err = TaskGraphInput::from_zstd_compressed_bytes(
+                &encode_zstd_bytes(&wire_bytes)?,
+                MAX_TEST_WIRE_SIZE,
+            )
+            .expect_err("shared entry with an invalid length should be rejected");
             assert!(matches!(
                 err,
                 TaskGraphInputError::InvalidSharedEntryLength(len) if len == body.len()
@@ -785,8 +805,11 @@ mod tests {
             &[b"shared"],
             &[&shared_entry, &[EntryTag::ValuePayload as u8]],
         );
-        let err = TaskGraphInput::from_zstd_compressed_bytes(&encode_zstd_bytes(&wire_bytes)?)
-            .expect_err("out-of-bounds shared input ID should be rejected");
+        let err = TaskGraphInput::from_zstd_compressed_bytes(
+            &encode_zstd_bytes(&wire_bytes)?,
+            MAX_TEST_WIRE_SIZE,
+        )
+        .expect_err("out-of-bounds shared input ID should be rejected");
         assert!(matches!(
             err,
             TaskGraphInputError::SharedInputIdOutOfBounds(OUT_OF_BOUNDS_ID)
@@ -800,8 +823,11 @@ mod tests {
 
         let mut wire_bytes = frame_task_graph_input(&[], &[&[EntryTag::ValuePayload as u8]]);
         wire_bytes.extend_from_slice(TRAILING_BYTES);
-        let err = TaskGraphInput::from_zstd_compressed_bytes(&encode_zstd_bytes(&wire_bytes)?)
-            .expect_err("trailing bytes should be rejected");
+        let err = TaskGraphInput::from_zstd_compressed_bytes(
+            &encode_zstd_bytes(&wire_bytes)?,
+            MAX_TEST_WIRE_SIZE,
+        )
+        .expect_err("trailing bytes should be rejected");
         assert!(matches!(
             err,
             TaskGraphInputError::TrailingBytes(len) if len == TRAILING_BYTES.len()
@@ -825,8 +851,11 @@ mod tests {
             oversized_count_header.as_slice(),
             oversized_positional_input_frame.as_slice(),
         ] {
-            let err = TaskGraphInput::from_zstd_compressed_bytes(&encode_zstd_bytes(wire_bytes)?)
-                .expect_err("malformed frames should be rejected");
+            let err = TaskGraphInput::from_zstd_compressed_bytes(
+                &encode_zstd_bytes(wire_bytes)?,
+                MAX_TEST_WIRE_SIZE,
+            )
+            .expect_err("malformed frames should be rejected");
             assert!(matches!(
                 err,
                 TaskGraphInputError::Wire(WireError::InvalidFormat(_))
@@ -837,8 +866,9 @@ mod tests {
 
     #[test]
     fn decode_rejects_corrupted_bytes() {
-        let err = TaskGraphInput::from_zstd_compressed_bytes(b"not a zstd payload")
-            .expect_err("corrupted bytes should be rejected");
+        let err =
+            TaskGraphInput::from_zstd_compressed_bytes(b"not a zstd payload", MAX_TEST_WIRE_SIZE)
+                .expect_err("corrupted bytes should be rejected");
         assert!(matches!(err, TaskGraphInputError::Compression(_)));
     }
 }

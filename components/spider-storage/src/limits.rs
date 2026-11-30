@@ -5,6 +5,8 @@
 //! * [`ServiceState::succeed_task_instance`] checks every child job limit before it stores a
 //!   report's children. A report that breaks one fails its task instance. It checks:
 //!   * Each child's size against the database's statement payload.
+//!   * Each child's decompressed task graph and job inputs against
+//!     [`MAX_DECOMPRESSED_TASK_GRAPH_SIZE`] and [`MAX_DECOMPRESSED_JOB_INPUTS_SIZE`].
 //!   * The report's children against [`MAX_REPORT_CHILDREN_SIZE`].
 //!   * The children's depth against [`MAX_DEPTH`].
 //!   * The children of the job's succeeded tasks, with the report's, against
@@ -42,6 +44,12 @@ pub const MAX_ERROR_MESSAGE_CHARS: usize = 64 * 1024;
 
 /// The maximum number of compressed bytes of the child jobs of one job.
 pub const MAX_JOB_CHILDREN_SIZE: u64 = 16 * 1024 * 1024;
+
+/// The maximum number of bytes that a job submission's task graph decompresses to.
+pub const MAX_DECOMPRESSED_TASK_GRAPH_SIZE: u64 = 256 * 1024 * 1024;
+
+/// The maximum number of bytes that a job submission's job inputs decompress to.
+pub const MAX_DECOMPRESSED_JOB_INPUTS_SIZE: u64 = 256 * 1024 * 1024;
 
 /// The maximum depth of a job in its tree. A root is at depth 0.
 pub const MAX_DEPTH: u32 = 8;
