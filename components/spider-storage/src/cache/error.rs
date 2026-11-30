@@ -20,9 +20,6 @@ pub enum CacheError {
     #[error("storage service is shutting down")]
     ServiceStopping,
 
-    #[error("task outputs length mismatch: expected {expected}, got {actual}")]
-    TaskOutputsLengthMismatch { expected: usize, actual: usize },
-
     #[error(transparent)]
     ReportRejected(#[from] ReportRejection),
 }
@@ -230,6 +227,9 @@ pub enum ChildPreparationError {
 /// task instance that the report fails.
 #[derive(thiserror::Error, Debug)]
 pub enum ReportRejection {
+    #[error("task outputs length mismatch: expected {expected}, got {actual}")]
+    OutputsLengthMismatch { expected: usize, actual: usize },
+
     #[error("task outputs of {size} bytes exceed the limit of {limit} bytes")]
     OutputsTooLarge { size: u64, limit: u64 },
 

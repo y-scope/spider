@@ -1,4 +1,3 @@
-use std::fmt::Display;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -30,6 +29,7 @@ use tokio_util::task::TaskTracker;
 use crate::cache::CheckedSuccessReport;
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
+use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::tree::EventReceivers;
@@ -480,7 +480,7 @@ impl<
     /// * Forwards [`spider_core::types::io::TaskOutputsSerializer::deserialize`]'s return values on
     ///   failure.
     /// * Forwards [`SharedJobControlBlock::succeed_task_instance`]'s return values on failure,
-    ///   except [`CacheError::ReportRejected`] and [`CacheError::TaskOutputsLengthMismatch`].
+    ///   except [`CacheError::ReportRejected`].
     /// * Forwards [`Self::fail_rejected_report`]'s return values on failure.
     /// * Forwards [`Self::spawn_body`]'s return values on failure.
     pub async fn succeed_task_instance(
@@ -523,10 +523,7 @@ impl<
                 .succeed_task_instance(task_instance_id, task_index, report)
                 .await
             {
-                Err(
-                    rejection @ (CacheError::ReportRejected(_)
-                    | CacheError::TaskOutputsLengthMismatch { .. }),
-                ) => {
+                Err(CacheError::ReportRejected(rejection)) => {
                     return Self::fail_rejected_report(
                         &jcb,
                         task_instance_id,
@@ -1102,7 +1099,7 @@ impl<
         jcb: &SharedJobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
         task_instance_id: TaskInstanceId,
         task_index: TaskIndex,
-        rejection: &(impl Display + Sync),
+        rejection: &ReportRejection,
     ) -> Result<JobState, StorageServerError> {
         let job_id = jcb.id();
         let task_id = TaskId::Index(task_index);

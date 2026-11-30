@@ -21,6 +21,7 @@ use crate::cache::child_job_quota::PreparedChildren;
 use crate::cache::error::CacheError;
 use crate::cache::error::ChildPreparationError;
 use crate::cache::error::InternalError;
+use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
 use crate::cache::io::InputReader;
 use crate::cache::io::OutputReader;
@@ -494,7 +495,7 @@ impl SharedTaskControlBlock {
     ///
     /// Returns an error if:
     ///
-    /// * [`CacheError::TaskOutputsLengthMismatch`] if `num_task_outputs` doesn't match the number
+    /// * [`ReportRejection::OutputsLengthMismatch`] if `num_task_outputs` doesn't match the number
     ///   of outputs of the task.
     /// * Forwards [`TaskControlBlockBase::ensure_succeedable`]'s return values on failure.
     pub(super) async fn ensure_task_instance_succeedable(
@@ -504,10 +505,11 @@ impl SharedTaskControlBlock {
     ) -> Result<(), CacheError> {
         let tcb = self.inner.lock().await;
         if num_task_outputs != tcb.outputs.len() {
-            return Err(CacheError::TaskOutputsLengthMismatch {
+            return Err(ReportRejection::OutputsLengthMismatch {
                 expected: tcb.outputs.len(),
                 actual: num_task_outputs,
-            });
+            }
+            .into());
         }
         tcb.base.ensure_succeedable(instance_id)
     }
@@ -535,7 +537,7 @@ impl SharedTaskControlBlock {
     ///
     /// Returns an error if:
     ///
-    /// * [`CacheError::TaskOutputsLengthMismatch`] if the number of task outputs doesn't match the
+    /// * [`ReportRejection::OutputsLengthMismatch`] if the number of task outputs doesn't match the
     ///   number of outputs of the task.
     /// * [`InternalError::TaskGraphCorrupted`] if:
     ///   * Attempting to mark a parent of a child task as completed, but the child task's
@@ -556,10 +558,11 @@ impl SharedTaskControlBlock {
     ) -> Result<(Vec<TaskIndex>, PartialMutationGuard<'guard>), CacheError> {
         let mut tcb = self.inner.lock().await;
         if task_outputs.len() != tcb.outputs.len() {
-            return Err(CacheError::TaskOutputsLengthMismatch {
+            return Err(ReportRejection::OutputsLengthMismatch {
                 expected: tcb.outputs.len(),
                 actual: task_outputs.len(),
-            });
+            }
+            .into());
         }
         tcb.base.succeed_task_instance(instance_id)?;
 
@@ -2295,6 +2298,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_live_instance_of_a_running_task_with_matching_outputs_is_succeedable()
+    -> anyhow::Result<()> {
+        let running_task_graph = build_task_graph_with_single_tcb(2, 0, 1, 1).await;
+        let running_tcb = running_task_graph
+            .get_task_control_block(0)
+            .expect("task 0 should exist");
+        let live_instance_id = next_instance_id();
+        running_tcb.register_task_instance(live_instance_id).await?;
+
+        let succeeded_task_graph = build_task_graph_with_single_tcb(2, 0, 1, 1).await;
+        let succeeded_tcb = succeeded_task_graph
+            .get_task_control_block(0)
+            .expect("task 0 should exist");
+        let succeeded_instance_id = next_instance_id();
+        let surviving_instance_id = next_instance_id();
+        succeeded_tcb
+            .register_task_instance(succeeded_instance_id)
+            .await?;
+        succeeded_tcb
+            .register_task_instance(surviving_instance_id)
+            .await?;
+        succeed_instance(&succeeded_tcb, succeeded_instance_id, vec![vec![0u8; 4]]).await?;
+
+        let cases: [(
+            &str,
+            &SharedTaskControlBlock,
+            TaskInstanceId,
+            usize,
+            fn(&Result<(), CacheError>) -> bool,
+        ); 4] = [
+            (
+                "an unknown instance",
+                &running_tcb,
+                next_instance_id(),
+                1,
+                |result| {
+                    matches!(
+                        result,
+                        Err(CacheError::StaleState(
+                            StaleStateError::InvalidTaskInstanceId
+                        ))
+                    )
+                },
+            ),
+            (
+                "a surviving instance of a succeeded task",
+                &succeeded_tcb,
+                surviving_instance_id,
+                1,
+                |result| {
+                    matches!(
+                        result,
+                        Err(CacheError::StaleState(
+                            StaleStateError::TaskAlreadyTerminated(TaskState::Succeeded)
+                        ))
+                    )
+                },
+            ),
+            (
+                "a live instance with too many outputs",
+                &running_tcb,
+                live_instance_id,
+                2,
+                |result| {
+                    matches!(
+                        result,
+                        Err(CacheError::ReportRejected(
+                            ReportRejection::OutputsLengthMismatch {
+                                expected: 1,
+                                actual: 2
+                            }
+                        ))
+                    )
+                },
+            ),
+            (
+                "a live instance with matching outputs",
+                &running_tcb,
+                live_instance_id,
+                1,
+                |result| matches!(result, Ok(())),
+            ),
+        ];
+        for (description, tcb, instance_id, num_task_outputs, is_expected) in cases {
+            let result = tcb
+                .ensure_task_instance_succeedable(instance_id, num_task_outputs)
+                .await;
+            assert!(is_expected(&result), "{description} gave {result:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_rejected_success_report_stores_no_prepared_children() -> anyhow::Result<()> {
         let task_graph = build_task_graph_with_single_tcb(1, 0, 1, 1).await;
         let tcb = task_graph
@@ -2313,10 +2409,12 @@ mod tests {
         assert!(
             matches!(
                 result,
-                Err(CacheError::TaskOutputsLengthMismatch {
-                    expected: 1,
-                    actual: 0
-                })
+                Err(CacheError::ReportRejected(
+                    ReportRejection::OutputsLengthMismatch {
+                        expected: 1,
+                        actual: 0
+                    }
+                ))
             ),
             "a report with too few outputs gave {result:?}"
         );
