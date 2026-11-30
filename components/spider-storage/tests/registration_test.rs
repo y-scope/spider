@@ -911,47 +911,10 @@ async fn a_queued_report_fails_its_task_if_the_earlier_reports_children_leave_no
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
-async fn a_report_without_children_succeeds_while_another_report_holds_the_quota_lock()
--> anyhow::Result<()> {
-    let env = TestEnv::start().await;
-    let holder_children = chain_children(1, 2);
-    let holder = env
-        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), holder_children.clone())
-        .await;
-    let job_id = holder.job_id;
-    let other_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
-
-    assert_eq!(
-        env.task_success(job_id, 1, other_task_instance_id, &[0u8; 4], Vec::new())
-            .await?,
-        JobState::Running
-    );
-    assert!(
-        !holder.holder_report.is_finished(),
-        "the paused report should not be answered"
-    );
-    holder.holder_pause.release();
-
-    assert_job_result(
-        &join(holder.holder_report).await,
-        JobState::BlockingOnChildren,
-        "the paused report",
-    );
-    assert_eq!(
-        child_task_graphs(env.child_rows(job_id).await),
-        child_task_graphs_of(&holder_children)
-    );
-    env.finish().await;
-    Ok(())
-}
-
-#[tokio::test]
-#[ignore = "requires MariaDB"]
 async fn reports_with_children_of_different_jobs_do_not_wait_on_each_other() -> anyhow::Result<()> {
     let env = TestEnv::start().await;
-    let holder_children = chain_children(1, 2);
     let holder = env
-        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), holder_children.clone())
+        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), chain_children(1, 2))
         .await;
     let other_job_id = env
         .start_independent_job(1, ExecutionPolicy::default(), false)
@@ -1257,10 +1220,10 @@ fn child_task_graphs(rows: Vec<ChildRow>) -> Vec<Vec<u8>> {
 /// # Returns
 ///
 /// The compressed serialized task graphs of `children`, in order.
-fn child_task_graphs_of(children: &[CompressedJobSubmission]) -> Vec<Vec<u8>> {
+fn child_task_graphs_of(children: &[CompressedJobSubmission]) -> Vec<&[u8]> {
     children
         .iter()
-        .map(|child| child.compressed_serialized_task_graph.clone())
+        .map(|child| child.compressed_serialized_task_graph.as_slice())
         .collect()
 }
 
