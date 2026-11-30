@@ -217,16 +217,6 @@ pub enum StaleStateError {
     JobNotSucceeded(JobState),
 }
 
-/// Enums for all errors that can occur while preparing a child job of a task's success report.
-#[derive(thiserror::Error, Debug)]
-pub enum ChildPreparationError {
-    #[error(transparent)]
-    Submission(#[from] JobSubmissionError),
-
-    #[error(transparent)]
-    TaskGraph(#[from] InternalError),
-}
-
 /// Reasons to reject a task's success report. The rejection's message is the failure message of the
 /// task instance that the report fails.
 #[derive(thiserror::Error, Debug)]
@@ -264,6 +254,6 @@ pub enum ReportRejection {
     InvalidChild {
         index: usize,
         #[source]
-        source: ChildPreparationError,
+        source: JobSubmissionError,
     },
 }

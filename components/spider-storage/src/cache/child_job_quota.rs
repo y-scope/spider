@@ -3,6 +3,7 @@
 use spider_core::types::io::TaskOutput;
 use tokio::sync::Mutex;
 use tokio::sync::MutexGuard;
+use tokio::task::JoinError;
 
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
@@ -157,10 +158,7 @@ impl CheckedChildren {
                         limit: MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
                     }
                 }
-                source => ReportRejection::InvalidChild {
-                    index,
-                    source: source.into(),
-                },
+                source => ReportRejection::InvalidChild { index, source },
             })?;
             decompressed_size =
                 decompressed_size.saturating_add(validated_submission.decompressed_size());
@@ -261,9 +259,6 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
     /// Checks `checked_children` against the job's per-job child limits, then decodes, validates
     /// and builds every child.
     ///
-    /// The children are decoded and validated in one task on the blocking pool, then built in the
-    /// calling task. The quota stays locked throughout.
-    ///
     /// # Returns
     ///
     /// The prepared children, which keep the quota locked, on success.
@@ -277,8 +272,8 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
     /// * [`CacheError::ServiceStopping`] if the runtime shuts down before the children are
     ///   validated.
     /// * [`InternalError::ChildValidationPanicked`] if validating the children panics.
-    /// * [`ReportRejection::InvalidChild`] if [`PreparedChild::create`] fails for a child.
     /// * Forwards [`CheckedChildren::validate`]'s return values on failure.
+    /// * Forwards [`PreparedChild::create`]'s return values on failure.
     pub(super) async fn prepare_children(
         self,
         checked_children: CheckedChildren,
@@ -298,22 +293,14 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
             checked_children.validate(committed_decompressed_size)
         })
         .await
-        .map_err(|join_error| {
-            if join_error.is_cancelled() {
-                CacheError::ServiceStopping
-            } else {
-                InternalError::ChildValidationPanicked(join_error).into()
-            }
-        })??;
+        .map_err(validation_join_error_to_cache_error)??;
         let mut children = Vec::with_capacity(validated_submissions.len());
-        for (index, validated_submission) in validated_submissions.into_iter().enumerate() {
-            let prepared_child = Box::pin(PreparedChild::create(validated_submission))
-                .await
-                .map_err(|source| ReportRejection::InvalidChild {
-                    index,
-                    source: source.into(),
-                })?;
-            children.push(prepared_child);
+        for validated_submission in validated_submissions {
+            // Building a child is CPU-bound and its awaits complete immediately, so without this
+            // yield, a report of many children would hold its runtime worker until all are built.
+            tokio::task::yield_now().await;
+            let prepared_child_future = Box::pin(PreparedChild::create(validated_submission));
+            children.push(prepared_child_future.await?);
         }
         Ok(PreparedChildren {
             quota_guard: self,
@@ -363,8 +350,25 @@ struct CommittedChildren {
     decompressed_size: u64,
 }
 
+/// # Returns
+///
+/// The cache error of `join_error`, the failure of the blocking task that validates a report's
+/// children:
+///
+/// * [`CacheError::ServiceStopping`] if the task was cancelled.
+/// * [`InternalError::ChildValidationPanicked`] if the task panicked.
+fn validation_join_error_to_cache_error(join_error: JoinError) -> CacheError {
+    if join_error.is_cancelled() {
+        CacheError::ServiceStopping
+    } else {
+        InternalError::ChildValidationPanicked(join_error).into()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::state::test_utils::create_test_child_submission;
     use crate::state::test_utils::create_test_child_submissions;
@@ -500,6 +504,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_validation_task_maps_to_the_cache_error_of_its_failure() -> anyhow::Result<()>
+    {
+        const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+        type IsExpected = fn(&CacheError) -> bool;
+
+        let mut cancelled_task = tokio::spawn(std::future::pending::<()>());
+        cancelled_task.abort();
+        let mut panicked_task = tokio::spawn(async { panic!("validation panicked") });
+        let cases: [(_, IsExpected); 2] = [
+            (&mut cancelled_task, |cache_error| {
+                matches!(cache_error, CacheError::ServiceStopping)
+            }),
+            (&mut panicked_task, |cache_error| {
+                matches!(
+                    cache_error,
+                    CacheError::Internal(InternalError::ChildValidationPanicked(join_error))
+                        if join_error.is_panic()
+                )
+            }),
+        ];
+        for (task, is_expected) in cases {
+            let join_error = tokio::time::timeout(JOIN_TIMEOUT, task)
+                .await?
+                .expect_err("the task should fail");
+            let cache_error = validation_join_error_to_cache_error(join_error);
+            assert!(
+                is_expected(&cache_error),
+                "the task's failure gave {cache_error:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn only_committed_children_count_against_the_job_limits() -> anyhow::Result<()> {
         let child_size = create_test_child_submission(0).size();
         let quota = ChildJobQuota::default();
@@ -528,7 +567,7 @@ mod tests {
                 result,
                 Err(CacheError::ReportRejected(ReportRejection::InvalidChild {
                     index: 1,
-                    ..
+                    source: JobSubmissionError::TaskGraphDeserialization(_),
                 }))
             ),
             "an invalid child gave {:?}",

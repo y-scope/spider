@@ -636,10 +636,6 @@ pub fn create_test_child_submission_with_independent_tasks(
 /// # Returns
 ///
 /// The prepared child of [`create_test_child_submission`]'s submission for `input_byte`.
-///
-/// # Panics
-///
-/// Panics if the child preparation fails.
 pub async fn create_test_prepared_child(input_byte: u8) -> PreparedChild {
     create_test_prepared_child_from_submission(create_test_child_submission(input_byte)).await
 }
@@ -679,7 +675,7 @@ pub async fn create_test_prepared_child_from_submission(
 /// Panics if:
 ///
 /// * `input_size` does not fit in `usize`.
-/// * The input serialization, the compression or the child preparation fails.
+/// * The input serialization fails.
 /// * The child's payload does not exceed `input_size`.
 pub async fn create_test_incompressible_prepared_child(input_size: u64) -> PreparedChild {
     let mut input = vec![0u8; usize::try_from(input_size).expect("the size should fit in `usize`")];
