@@ -43,10 +43,6 @@ pub const MAX_ROUND_PAYLOAD: u64 = 16 * 1024 * 1024;
 /// longer message is cut to this many characters.
 pub const MAX_ERROR_MESSAGE_CHARS: usize = 64 * 1024;
 
-/// The maximum number of bytes that the task graph and job inputs of one child job decompress to
-/// together.
-pub const MAX_CHILD_JOB_DECOMPRESSED_SIZE: u64 = 64 * 1024 * 1024;
-
 /// The maximum depth of a job in its tree. A root is at depth 0.
 pub const MAX_DEPTH: u32 = 8;
 
@@ -54,6 +50,14 @@ pub const MAX_DEPTH: u32 = 8;
 /// fails, which names the failed job and repeats its message. A longer message is cut to this many
 /// characters.
 pub(crate) const MAX_PROPAGATED_MESSAGE_CHARS: usize = 1024;
+
+/// The maximum number of bytes that the task graph and job inputs of one child job decompress to
+/// together.
+///
+/// * The decompressed size is bounded per child job.
+/// * What one report's children can decompress to is bounded by the number of children times this
+///   limit.
+pub(crate) const MAX_CHILD_JOB_DECOMPRESSED_SIZE: u64 = 256 * 1024 * 1024;
 
 /// Space reserved for a success report's framing and metadata.
 const TASK_INSTANCE_MESSAGE_MARGIN: u64 = 1024 * 1024;

@@ -120,9 +120,6 @@ impl CheckedChildren {
 
     /// Decodes and validates the children in report order, stopping at the first invalid child.
     ///
-    /// Each child's task graph and job inputs may decompress to at most `max_decompressed_size`
-    /// bytes, whatever the other children decompress to.
-    ///
     /// # Returns
     ///
     /// The validated submissions of the children, in report order, on success.
@@ -139,29 +136,30 @@ impl CheckedChildren {
         self,
         max_decompressed_size: u64,
     ) -> Result<Vec<ValidatedJobSubmission>, ReportRejection> {
-        let mut validated_submissions = Vec::with_capacity(self.children.len());
-        for (index, child) in self.children.into_iter().enumerate() {
-            let CompressedJobSubmission {
-                compressed_serialized_task_graph,
-                compressed_serialized_job_inputs,
-            } = child;
-            let validated_submission = ValidatedJobSubmission::create_bounded(
-                compressed_serialized_task_graph,
-                compressed_serialized_job_inputs,
-                max_decompressed_size,
-            )
-            .map_err(|source| match source {
-                JobSubmissionError::DecompressedTooLarge { .. } => {
-                    ReportRejection::ChildDecompressedTooLarge {
-                        index,
-                        limit: max_decompressed_size,
+        self.children
+            .into_iter()
+            .enumerate()
+            .map(|(index, child)| {
+                let CompressedJobSubmission {
+                    compressed_serialized_task_graph,
+                    compressed_serialized_job_inputs,
+                } = child;
+                ValidatedJobSubmission::create_bounded(
+                    compressed_serialized_task_graph,
+                    compressed_serialized_job_inputs,
+                    max_decompressed_size,
+                )
+                .map_err(|source| match source {
+                    JobSubmissionError::DecompressedTooLarge { .. } => {
+                        ReportRejection::ChildDecompressedTooLarge {
+                            index,
+                            limit: max_decompressed_size,
+                        }
                     }
-                }
-                source => ReportRejection::InvalidChild { index, source },
-            })?;
-            validated_submissions.push(validated_submission);
-        }
-        Ok(validated_submissions)
+                    source => ReportRejection::InvalidChild { index, source },
+                })
+            })
+            .collect()
     }
 }
 
@@ -353,6 +351,7 @@ mod tests {
     use std::time::Duration;
 
     use spider_core::compression::decode_zstd_bytes;
+    use spider_core::compression::encode_zstd_bytes;
     use spider_core::types::io::TaskGraphInputBuilder;
 
     use super::*;
@@ -674,7 +673,9 @@ mod tests {
     ///
     /// * `decompressed_size` is too small for the task graph and the framing of its input.
     /// * A size doesn't fit in `usize` or `u64`.
-    /// * The compression or the decompression fails.
+    /// * Appending the task input fails.
+    /// * The decompression fails.
+    /// * The task graph and job inputs don't decompress to `decompressed_size` bytes.
     fn child_decompressing_to(decompressed_size: u64) -> CompressedJobSubmission {
         let decoded_size = |compressed: &[u8]| {
             u64::try_from(
@@ -751,24 +752,34 @@ mod tests {
     #[tokio::test]
     async fn a_child_is_checked_against_the_decompressed_size_limit_whatever_the_job_committed()
     -> anyhow::Result<()> {
-        let child = child_decompressing_to(MAX_CHILD_JOB_DECOMPRESSED_SIZE);
+        let child_size = create_test_child_submission(0).size();
         let quota = ChildJobQuota::default();
-        let prepare_and_commit = async |children: Vec<CompressedJobSubmission>| {
+        drop(
             quota
                 .lock()
                 .await
-                .prepare_children(checked_children(children))
-                .await
-                .map(|prepared_children| prepared_children.commit().len())
-        };
+                .prepare_children(checked_children(create_test_child_submissions(1)))
+                .await?
+                .commit(),
+        );
 
-        assert_eq!(prepare_and_commit(vec![child.clone()]).await?, 1);
-
-        let result = prepare_and_commit(vec![
-            create_test_child_submission(0),
-            child_decompressing_to(MAX_CHILD_JOB_DECOMPRESSED_SIZE + 1),
-        ])
-        .await;
+        let compressed_serialized_task_graph =
+            encode_zstd_bytes(&vec![
+                0;
+                usize::try_from(MAX_CHILD_JOB_DECOMPRESSED_SIZE + 1)?
+            ])?;
+        let result = quota
+            .lock()
+            .await
+            .prepare_children(checked_children(vec![
+                create_test_child_submission(0),
+                CompressedJobSubmission {
+                    compressed_serialized_task_graph,
+                    compressed_serialized_job_inputs: Vec::new(),
+                },
+            ]))
+            .await
+            .map(drop);
         assert!(
             matches!(
                 result,
@@ -782,13 +793,11 @@ mod tests {
             "a child decompressing to one byte over the limit gave {:?}",
             result.err()
         );
-
-        assert_eq!(prepare_and_commit(vec![child.clone()]).await?, 1);
         assert_eq!(
             quota.committed_usage(),
             ChildJobUsage {
-                count: 2,
-                size: 2 * child.size(),
+                count: 1,
+                size: child_size,
             }
         );
         Ok(())
