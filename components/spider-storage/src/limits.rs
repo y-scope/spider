@@ -10,9 +10,8 @@
 //!   * The children of the job's succeeded tasks, with the report's, against
 //!     [`MAX_CHILDREN_PER_JOB`] and [`MAX_JOB_CHILDREN_SIZE`]. A job's reports with children are
 //!     checked and stored one at a time, so the check is exact.
-//!   * The decompressed task graphs and job inputs of the children of the job's succeeded tasks,
-//!     with the report's, against [`MAX_JOB_CHILDREN_DECOMPRESSED_SIZE`], while it decodes the
-//!     report's children.
+//!   * Each child's decompressed task graph and job inputs against
+//!     [`MAX_CHILD_JOB_DECOMPRESSED_SIZE`], while it decodes the report's children.
 //! * A task's [`TaskContext`](spider_tdl::TaskContext) checks its own children early. The service
 //!   doesn't rely on it.
 //! * The tree planner treats a job's children over the per-job limits as a broken invariant
@@ -44,9 +43,9 @@ pub const MAX_ROUND_PAYLOAD: u64 = 16 * 1024 * 1024;
 /// longer message is cut to this many characters.
 pub const MAX_ERROR_MESSAGE_CHARS: usize = 64 * 1024;
 
-/// The maximum number of bytes that the task graphs and job inputs of the child jobs of one job
-/// decompress to.
-pub const MAX_JOB_CHILDREN_DECOMPRESSED_SIZE: u64 = 256 * 1024 * 1024;
+/// The maximum number of bytes that the task graph and job inputs of one child job decompress to
+/// together.
+pub const MAX_CHILD_JOB_DECOMPRESSED_SIZE: u64 = 64 * 1024 * 1024;
 
 /// The maximum depth of a job in its tree. A root is at depth 0.
 pub const MAX_DEPTH: u32 = 8;

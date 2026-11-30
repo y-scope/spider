@@ -53,7 +53,6 @@ pub struct ValidatedJobSubmission {
     task_graph: TaskGraph,
     task_graph_input: TaskGraphInput,
     compressed: ValidatedCompressedJobSubmission,
-    decompressed_size: u64,
 }
 
 impl ValidatedJobSubmission {
@@ -138,8 +137,6 @@ impl ValidatedJobSubmission {
                 TaskGraphInputError::from(error),
             )),
         })?;
-        let job_inputs_wire_size =
-            u64::try_from(job_inputs_wire_bytes.len()).expect("`usize` should fit in `u64`");
         let task_graph_input = TaskGraphInput::from_wire_bytes(&job_inputs_wire_bytes)
             .map_err(|e| JobSubmissionError::InputsDeserialization(Box::new(e)))?;
 
@@ -164,7 +161,6 @@ impl ValidatedJobSubmission {
                     compressed_serialized_job_inputs,
                 },
             },
-            decompressed_size: task_graph_json_size.saturating_add(job_inputs_wire_size),
         })
     }
 
@@ -182,14 +178,6 @@ impl ValidatedJobSubmission {
     #[must_use]
     pub const fn compressed(&self) -> &ValidatedCompressedJobSubmission {
         &self.compressed
-    }
-
-    /// # Returns
-    ///
-    /// The number of bytes that the compressed task graph and job inputs decompress to.
-    #[must_use]
-    pub const fn decompressed_size(&self) -> u64 {
-        self.decompressed_size
     }
 
     /// Consumes the wrapper and returns the owned task graph, job inputs, and compressed
@@ -375,19 +363,11 @@ mod tests {
         let decompressed_size =
             task_graph_json_size + u64::try_from(decode_zstd_bytes(&compressed_job_inputs)?.len())?;
 
-        for submission in [
-            ValidatedJobSubmission::create(
-                compressed_task_graph.clone(),
-                compressed_job_inputs.clone(),
-            )?,
-            ValidatedJobSubmission::create_bounded(
-                compressed_task_graph.clone(),
-                compressed_job_inputs.clone(),
-                decompressed_size,
-            )?,
-        ] {
-            assert_eq!(submission.decompressed_size(), decompressed_size);
-        }
+        ValidatedJobSubmission::create_bounded(
+            compressed_task_graph.clone(),
+            compressed_job_inputs.clone(),
+            decompressed_size,
+        )?;
 
         for max_decompressed_size in [task_graph_json_size - 1, decompressed_size - 1] {
             let result = ValidatedJobSubmission::create_bounded(

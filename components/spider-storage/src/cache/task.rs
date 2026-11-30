@@ -327,7 +327,6 @@ pub struct PreparedChild {
     graph: TaskGraph,
     num_tasks: usize,
     submission: ValidatedCompressedJobSubmission,
-    decompressed_size: u64,
 }
 
 impl PreparedChild {
@@ -348,7 +347,6 @@ impl PreparedChild {
         validated_submission: ValidatedJobSubmission,
     ) -> Result<Self, InternalError> {
         let num_tasks = validated_submission.task_graph().get_num_tasks();
-        let decompressed_size = validated_submission.decompressed_size();
         let (submitted_task_graph, task_graph_input, submission) =
             validated_submission.into_parts();
         let graph = TaskGraph::from_parts(submitted_task_graph, task_graph_input).await?;
@@ -356,7 +354,6 @@ impl PreparedChild {
             graph,
             num_tasks,
             submission,
-            decompressed_size,
         })
     }
 
@@ -366,14 +363,6 @@ impl PreparedChild {
     #[must_use]
     pub const fn submission(&self) -> &ValidatedCompressedJobSubmission {
         &self.submission
-    }
-
-    /// # Returns
-    ///
-    /// The number of bytes that the child's compressed task graph and job inputs decompress to.
-    #[must_use]
-    pub const fn decompressed_size(&self) -> u64 {
-        self.decompressed_size
     }
 
     /// Consumes the prepared child and returns its task graph and the number of tasks in it.
