@@ -9,7 +9,6 @@ use spider_core::types::id::TaskId;
 use super::*;
 use crate::cache::error::InternalError;
 use crate::cache::error::StaleStateError;
-use crate::cache::task::PreparedChild;
 use crate::cache::tree::Lane;
 use crate::cache::tree::TreeControlBlock;
 use crate::cache::tree::TreeEvent;
@@ -20,12 +19,12 @@ use crate::inbound_queue::create_inbound_queue;
 use crate::job_submission::CompressedJobSubmission;
 use crate::job_submission::compress_job_inputs;
 use crate::job_submission::compress_task_graph;
-use crate::limits::MAX_JOB_CHILDREN_DECOMPRESSED_SIZE;
 use crate::state::test_utils::MOCK_FIRST_JOB_ID;
 use crate::state::test_utils::MockInboundQueueSender;
 use crate::state::test_utils::create_test_checked_success_report;
 use crate::state::test_utils::create_test_child_submissions;
 use crate::state::test_utils::create_test_prepared_child;
+use crate::state::test_utils::create_test_prepared_child_from_submission;
 use crate::state::test_utils::create_test_prepared_children;
 use crate::state::test_utils::create_test_task_graph_input;
 use crate::state::test_utils::create_test_task_graph_with_termination_tasks;
@@ -256,16 +255,13 @@ async fn a_cancel_deactivates_every_abortable_job_of_the_tree_and_publishes_thei
     let (inbound_queue_sender, inbound_queue_receiver) = create_inbound_queue();
     let mut tree = TestTree::spawn(false, true, inbound_queue_sender).await;
     reply(tree.submit(start())).await?;
-    let child_with_cleanup = PreparedChild::create(
-        CompressedJobSubmission {
-            compressed_serialized_task_graph: compress_task_graph(
-                &create_test_task_graph_with_termination_tasks(None, Some(termination_task())),
-            ),
-            compressed_serialized_job_inputs: compress_job_inputs(&create_test_task_graph_input()),
-        },
-        MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
-    )
-    .await?;
+    let child_with_cleanup = create_test_prepared_child_from_submission(CompressedJobSubmission {
+        compressed_serialized_task_graph: compress_task_graph(
+            &create_test_task_graph_with_termination_tasks(None, Some(termination_task())),
+        ),
+        compressed_serialized_job_inputs: compress_job_inputs(&create_test_task_graph_input()),
+    })
+    .await;
     let children = vec![child_with_cleanup, create_test_prepared_child(0).await];
     reply(tree.submit(registration(children))).await?;
     let [child_with_cleanup_id, child_without_cleanup_id] =

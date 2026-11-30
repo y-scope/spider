@@ -19,7 +19,6 @@ use tokio::sync::RwLock;
 
 use crate::cache::child_job_quota::PreparedChildren;
 use crate::cache::error::CacheError;
-use crate::cache::error::ChildPreparationError;
 use crate::cache::error::InternalError;
 use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
@@ -30,7 +29,6 @@ use crate::cache::io::ValuePayload;
 use crate::cache::sync::Reader;
 use crate::cache::sync::SharedRw;
 use crate::cache::sync::Writer;
-use crate::job_submission::CompressedJobSubmission;
 use crate::job_submission::ValidatedCompressedJobSubmission;
 use crate::job_submission::ValidatedJobSubmission;
 use crate::partial_mutation::PartialMutationGuard;
@@ -335,8 +333,7 @@ pub struct PreparedChild {
 impl PreparedChild {
     /// Factory function.
     ///
-    /// Validates `submission`, whose task graph and job inputs decompress to at most
-    /// `max_decompressed_size` bytes, and builds the child's task graph from it.
+    /// Builds the child's task graph from `validated_submission`.
     ///
     /// # Returns
     ///
@@ -346,21 +343,10 @@ impl PreparedChild {
     ///
     /// Returns an error if:
     ///
-    /// * Forwards [`ValidatedJobSubmission::create_bounded`]'s return values on failure.
     /// * Forwards [`TaskGraph::from_parts`]'s return values on failure.
     pub async fn create(
-        submission: CompressedJobSubmission,
-        max_decompressed_size: u64,
-    ) -> Result<Self, ChildPreparationError> {
-        let CompressedJobSubmission {
-            compressed_serialized_task_graph,
-            compressed_serialized_job_inputs,
-        } = submission;
-        let validated_submission = ValidatedJobSubmission::create_bounded(
-            compressed_serialized_task_graph,
-            compressed_serialized_job_inputs,
-            max_decompressed_size,
-        )?;
+        validated_submission: ValidatedJobSubmission,
+    ) -> Result<Self, InternalError> {
         let num_tasks = validated_submission.task_graph().get_num_tasks();
         let decompressed_size = validated_submission.decompressed_size();
         let (submitted_task_graph, task_graph_input, submission) =
@@ -1266,6 +1252,7 @@ mod tests {
 
     use super::*;
     use crate::cache::child_job_quota::ChildJobQuota;
+    use crate::job_submission::CompressedJobSubmission;
     use crate::job_submission::create_validated_submission;
     use crate::state::test_utils::create_test_child_submission;
 

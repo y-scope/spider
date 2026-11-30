@@ -55,10 +55,10 @@ use crate::db::TreeTransition;
 use crate::inbound_queue::InboundQueueSender;
 use crate::job_submission::CompressedJobSubmission;
 use crate::job_submission::ValidatedCompressedJobSubmission;
+use crate::job_submission::ValidatedJobSubmission;
 use crate::job_submission::compress_job_inputs;
 use crate::job_submission::compress_task_graph;
 use crate::job_submission::create_validated_submission;
-use crate::limits::MAX_JOB_CHILDREN_DECOMPRESSED_SIZE;
 use crate::task_instance_pool::TaskInstanceMetadata;
 use crate::task_instance_pool::TaskInstancePoolConnector;
 use crate::test_hooks::TestHooks;
@@ -641,9 +641,29 @@ pub fn create_test_child_submission_with_independent_tasks(
 ///
 /// Panics if the child preparation fails.
 pub async fn create_test_prepared_child(input_byte: u8) -> PreparedChild {
+    create_test_prepared_child_from_submission(create_test_child_submission(input_byte)).await
+}
+
+/// # Returns
+///
+/// The prepared child of `submission`.
+///
+/// # Panics
+///
+/// Panics if the submission is invalid, or if the child preparation fails.
+pub async fn create_test_prepared_child_from_submission(
+    submission: CompressedJobSubmission,
+) -> PreparedChild {
+    let CompressedJobSubmission {
+        compressed_serialized_task_graph,
+        compressed_serialized_job_inputs,
+    } = submission;
     PreparedChild::create(
-        create_test_child_submission(input_byte),
-        MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
+        ValidatedJobSubmission::create(
+            compressed_serialized_task_graph,
+            compressed_serialized_job_inputs,
+        )
+        .expect("the child's submission should be valid"),
     )
     .await
     .expect("child preparation should succeed")
@@ -668,15 +688,11 @@ pub async fn create_test_incompressible_prepared_child(input_size: u64) -> Prepa
     builder
         .append_task_input(&input)
         .expect("task input appending should succeed");
-    let child = PreparedChild::create(
-        CompressedJobSubmission {
-            compressed_serialized_task_graph: compress_task_graph(&create_test_task_graph()),
-            compressed_serialized_job_inputs: compress_job_inputs(&builder.build()),
-        },
-        MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
-    )
-    .await
-    .expect("child preparation should succeed");
+    let child = create_test_prepared_child_from_submission(CompressedJobSubmission {
+        compressed_serialized_task_graph: compress_task_graph(&create_test_task_graph()),
+        compressed_serialized_job_inputs: compress_job_inputs(&builder.build()),
+    })
+    .await;
     assert!(
         child.submission().size() > input_size,
         "the child's payload should not compress below its input size"

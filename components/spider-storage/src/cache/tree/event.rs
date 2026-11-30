@@ -261,14 +261,13 @@ mod tests {
 
     use super::ChildJobUsage;
     use crate::cache::error::StaleStateError;
-    use crate::cache::task::PreparedChild;
     use crate::cache::tree::Lane;
     use crate::cache::tree::TreeEventKind;
     use crate::cache::tree::test_utils::failure;
     use crate::cache::tree::test_utils::start;
-    use crate::limits::MAX_JOB_CHILDREN_DECOMPRESSED_SIZE;
     use crate::state::test_utils::create_test_child_submission_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
+    use crate::state::test_utils::create_test_prepared_child_from_submission;
 
     #[test]
     fn start_is_accepted_only_by_a_ready_job() {
@@ -390,11 +389,10 @@ mod tests {
     -> anyhow::Result<()> {
         let children = [
             create_test_prepared_child(0).await,
-            PreparedChild::create(
+            create_test_prepared_child_from_submission(
                 create_test_child_submission_with_independent_tasks(2),
-                MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
             )
-            .await?,
+            .await,
         ];
         let usage = ChildJobUsage::of(&children);
         assert_eq!(

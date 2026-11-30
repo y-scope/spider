@@ -808,7 +808,7 @@ impl<
     ///   children that arrived earlier to end. It waits holding no other lock.
     /// * The report is admitted if its task instance can still succeed with it.
     /// * The children are checked against the job's per-job child limits.
-    /// * Every child is decoded and built.
+    /// * The children are decoded and validated on the blocking pool, then built.
     ///
     /// # Returns
     ///
@@ -858,9 +858,9 @@ impl<
             Some(task_instance_id),
         )
         .await?;
-        Ok(child_job_quota_guard
+        child_job_quota_guard
             .prepare_children(checked_children)
-            .await?)
+            .await
     }
 
     /// Marks the task instance as succeeded with `task_outputs`, and stores `prepared_children`, if
@@ -1553,7 +1553,6 @@ mod tests {
     use crate::cache::error::InternalError;
     use crate::cache::task::SharedTaskControlBlock;
     use crate::cache::tree::ChildJobUsage;
-    use crate::limits::MAX_JOB_CHILDREN_DECOMPRESSED_SIZE;
     use crate::state::test_utils::TestJcb;
     use crate::state::test_utils::create_test_checked_success_report;
     use crate::state::test_utils::create_test_child_submission;
@@ -1561,6 +1560,7 @@ mod tests {
     use crate::state::test_utils::create_test_jcb;
     use crate::state::test_utils::create_test_jcb_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
+    use crate::state::test_utils::create_test_prepared_child_from_submission;
     use crate::state::test_utils::is_pending;
     #[cfg(feature = "test-hooks")]
     use crate::test_hooks::HookAction;
@@ -1912,11 +1912,10 @@ mod tests {
         let grandchild = SharedJobControlBlock::from_prepared_child(
             GRANDCHILD_ID,
             &child,
-            PreparedChild::create(
+            create_test_prepared_child_from_submission(
                 create_test_child_submission_with_independent_tasks(2),
-                MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
             )
-            .await?,
+            .await,
         )
         .await;
 
@@ -1967,11 +1966,10 @@ mod tests {
         let child = SharedJobControlBlock::from_prepared_child(
             CHILD_ID,
             &parent,
-            PreparedChild::create(
+            create_test_prepared_child_from_submission(
                 create_test_child_submission_with_independent_tasks(2),
-                MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
             )
-            .await?,
+            .await,
         )
         .await;
 
