@@ -2,11 +2,13 @@
 
 use std::collections::HashMap;
 use std::iter;
+use std::time::Duration;
 
 use spider_core::job::JobState;
 use spider_core::task::ExecutionPolicy;
 use spider_core::types::id::JobId;
 use spider_core::types::id::TaskId;
+use spider_core::types::id::TaskInstanceId;
 use spider_core::types::io::TaskGraphInputBuilder;
 use spider_storage::cache::error::CacheError;
 use spider_storage::cache::error::ReportRejection;
@@ -161,33 +163,27 @@ impl TestEnv {
         );
     }
 
-    /// Starts a job of two independent tasks under `execution_policy`, and has a success report of
-    /// the second task wait for the room that a report of the first task holds:
-    ///
-    /// * The first task's report, with `holder_children`, is paused after it reserves room for
-    ///   them.
-    /// * The second task's report, with two children, then waits for the first task's report.
+    /// Starts a job of two independent tasks under `execution_policy`, and pauses a success report
+    /// of the first task with `holder_children` while it holds the lock of the job's child job
+    /// quota, before it builds its children.
     ///
     /// # Returns
     ///
-    /// The job and the two reports in flight.
+    /// The job and the paused report.
     ///
     /// # Panics
     ///
-    /// Panics if a report doesn't reach its hook, or if the waiting report is answered.
-    async fn wait_for_a_report_in_flight(
+    /// Panics if the report doesn't reach its pause.
+    async fn pause_a_report_holding_the_quota_lock(
         &self,
         execution_policy: ExecutionPolicy,
         holder_children: Vec<CompressedJobSubmission>,
-    ) -> ReportsInFlight {
+    ) -> QuotaLockHolder {
         let job_id = self.start_independent_job(2, execution_policy, false).await;
         let holder_task_instance_id = self.create_instance(job_id, TaskId::Index(0)).await;
-        let waiter_task_instance_id = self.create_instance(job_id, TaskId::Index(1)).await;
-        let waiter_children = chain_children(2, 2);
-
-        let holder_reservation = self.pause(
-            HookPoint::TaskSuccessAfterReservation,
-            HookFilter::task_instance(job_id, holder_task_instance_id),
+        let holder_pause = self.pause(
+            HookPoint::TaskSuccessBeforeChildrenBuild,
+            HookFilter::job(job_id),
         );
         let holder_report = tokio::spawn(self.task_success(
             job_id,
@@ -196,49 +192,26 @@ impl TestEnv {
             &[0u8; 4],
             holder_children,
         ));
-        reached(&holder_reservation, 1).await;
-        let waiter_wait = self.observe(
-            HookPoint::TaskSuccessBeforeReservationWait,
-            HookFilter::task_instance(job_id, waiter_task_instance_id),
-        );
-        let waiter_report = tokio::spawn(self.task_success(
+        reached(&holder_pause, 1).await;
+        QuotaLockHolder {
             job_id,
-            1,
-            waiter_task_instance_id,
-            &[0u8; 4],
-            waiter_children.clone(),
-        ));
-        reached(&waiter_wait, 1).await;
-        assert!(
-            !waiter_report.is_finished(),
-            "the waiting report should not be answered"
-        );
-        self.assert_job_state(job_id, JobState::Running).await;
-        ReportsInFlight {
-            job_id,
-            holder_reservation,
+            holder_task_instance_id,
+            holder_pause,
             holder_report,
-            waiter_report,
-            waiter_children,
         }
     }
 }
 
-/// The success reports of [`TestEnv::wait_for_a_report_in_flight`].
-struct ReportsInFlight {
+/// The paused success report of [`TestEnv::pause_a_report_holding_the_quota_lock`].
+struct QuotaLockHolder {
     job_id: JobId,
+    holder_task_instance_id: TaskInstanceId,
 
-    /// The pause of the first task's report after its reservation.
-    holder_reservation: ArmedHook,
+    /// The pause of the first task's report while it holds the quota lock.
+    holder_pause: ArmedHook,
 
-    /// The first task's report, which holds room for its children.
+    /// The first task's report.
     holder_report: JoinHandle<JobResult>,
-
-    /// The second task's report, which waits for the first task's report.
-    waiter_report: JoinHandle<JobResult>,
-
-    /// The children of the second task's report.
-    waiter_children: Vec<CompressedJobSubmission>,
 }
 
 #[tokio::test]
@@ -608,7 +581,7 @@ async fn children_over_the_job_limits_across_reports_fail_the_task_before_decodi
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
-async fn rejected_reports_revert_their_children_usage_reservation() -> anyhow::Result<()> {
+async fn rejected_reports_count_no_children_against_the_job_limits() -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let job_id = env
         .start_independent_job(
@@ -697,196 +670,129 @@ async fn rejected_reports_revert_their_children_usage_reservation() -> anyhow::R
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
-async fn a_late_duplicate_report_is_stale_before_it_reserves_room_for_its_children()
+async fn a_stale_report_with_children_never_fails_a_valid_report_of_another_task()
 -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let job_id = env
-        .start_independent_job(2, ExecutionPolicy::default(), false)
-        .await;
-    let first_task_instance_id = env.create_instance(job_id, TaskId::Index(0)).await;
-    let second_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
-    assert_eq!(
-        env.task_success(
-            job_id,
-            0,
-            first_task_instance_id,
-            &[0u8; 4],
-            chain_children(1, MAX_CHILDREN_PER_JOB - 1)
-        )
-        .await?,
-        JobState::Running
-    );
-
-    let duplicate_reservation = env.pause(
-        HookPoint::TaskSuccessAfterReservation,
-        HookFilter::task_instance(job_id, first_task_instance_id),
-    );
-    let mut duplicate_report = tokio::spawn(env.task_success(
-        job_id,
-        0,
-        first_task_instance_id,
-        &[0u8; 4],
-        vec![chain_child(3)],
-    ));
-    let answered_duplicate_result = tokio::select! {
-        duplicate_result = &mut duplicate_report => Some(duplicate_result?),
-        reached = duplicate_reservation.reached(1, HOOK_TIMEOUT) => {
-            reached?;
-            None
-        }
-    };
-    let second_result = env
-        .task_success(
-            job_id,
-            1,
-            second_task_instance_id,
-            &[0u8; 4],
-            vec![chain_child(2)],
-        )
-        .await;
-    duplicate_reservation.release();
-    let duplicate_result = match answered_duplicate_result {
-        Some(duplicate_result) => duplicate_result,
-        None => join(duplicate_report).await,
-    };
-
-    assert_stale(
-        &duplicate_result,
-        &StaleStateError::InvalidTaskInstanceId,
-        "the duplicate report",
-    );
-    assert_eq!(
-        duplicate_reservation.hits(),
-        0,
-        "the duplicate report should not reserve room for its children"
-    );
-    assert_job_result(
-        &second_result,
-        JobState::BlockingOnChildren,
-        "the valid report",
-    );
-    env.assert_job_state(job_id, JobState::BlockingOnChildren)
-        .await;
-    assert_eq!(
-        child_task_graphs(env.child_rows(job_id).await),
-        iter::repeat_n(chain_task_graph(1), MAX_CHILDREN_PER_JOB - 1)
-            .chain(iter::once(chain_task_graph(2)))
-            .collect::<Vec<_>>()
-    );
-    env.finish().await;
-    Ok(())
-}
-
-#[tokio::test]
-#[ignore = "requires MariaDB"]
-async fn copies_of_one_report_in_flight_count_its_children_once() -> anyhow::Result<()> {
-    let env = TestEnv::start().await;
-    let job_id = env
-        .start_independent_job(3, ExecutionPolicy::default(), false)
-        .await;
-    let mut task_instance_ids = Vec::new();
-    for task_index in 0..3 {
-        task_instance_ids.push(env.create_instance(job_id, TaskId::Index(task_index)).await);
-    }
-    assert_eq!(
-        env.task_success(
-            job_id,
-            1,
-            task_instance_ids[1],
-            &[0u8; 4],
-            chain_children(2, MAX_CHILDREN_PER_JOB - 2)
-        )
-        .await?,
-        JobState::Running
-    );
-
-    let first_copy_reservation = env.pause(
-        HookPoint::TaskSuccessAfterReservation,
-        HookFilter::task_instance(job_id, task_instance_ids[0]),
-    );
-    let first_copy = tokio::spawn(env.task_success(
-        job_id,
-        0,
-        task_instance_ids[0],
-        &[0u8; 4],
-        vec![chain_child(1)],
-    ));
-    reached(&first_copy_reservation, 1).await;
-    let second_copy_result = env
-        .task_success(
-            job_id,
-            0,
-            task_instance_ids[0],
-            &[0u8; 4],
-            vec![chain_child(1)],
-        )
-        .await;
-    let third_task_result = env
-        .task_success(
-            job_id,
+        .start_independent_job(
             2,
-            task_instance_ids[2],
-            &[0u8; 4],
-            vec![chain_child(3)],
-        )
-        .await;
-    first_copy_reservation.release();
-    let first_copy_result = join(first_copy).await;
-
-    assert_stale(
-        &second_copy_result,
-        &StaleStateError::TaskReportInFlight,
-        "the second copy",
-    );
-    assert_job_result(&third_task_result, JobState::Running, "the third task");
-    assert_job_result(
-        &first_copy_result,
-        JobState::BlockingOnChildren,
-        "the first copy",
-    );
-    env.assert_job_state(job_id, JobState::BlockingOnChildren)
-        .await;
-    assert_eq!(
-        child_task_graphs(env.child_rows(job_id).await),
-        iter::once(chain_task_graph(1))
-            .chain(iter::repeat_n(
-                chain_task_graph(2),
-                MAX_CHILDREN_PER_JOB - 2
-            ))
-            .chain(iter::once(chain_task_graph(3)))
-            .collect::<Vec<_>>()
-    );
-    env.finish().await;
-    Ok(())
-}
-
-#[tokio::test]
-#[ignore = "requires MariaDB"]
-async fn a_waiting_report_succeeds_once_the_report_in_flight_is_rejected() -> anyhow::Result<()> {
-    let env = TestEnv::start().await;
-    let mut holder_children = chain_children(1, MAX_CHILDREN_PER_JOB - 2);
-    holder_children.push(undecodable_child(16));
-    let reports = env
-        .wait_for_a_report_in_flight(
             ExecutionPolicy {
                 max_num_retry: 1,
                 ..ExecutionPolicy::default()
             },
-            holder_children,
+            false,
         )
         .await;
-    let job_id = reports.job_id;
-
-    reports.holder_reservation.release();
+    let replaced_task_instance_id = env.create_instance(job_id, TaskId::Index(0)).await;
+    let valid_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
     assert_job_result(
-        &join(reports.holder_report).await,
+        &env.task_failure(
+            job_id,
+            TaskId::Index(0),
+            replaced_task_instance_id,
+            "timed out",
+        )
+        .await,
         JobState::Running,
-        "the rejected report",
+        "the replaced instance's failure",
+    );
+    assert_eq!(env.poll_ready_tasks(job_id, 1).await, vec![0]);
+    let retry_task_instance_id = env.create_instance(job_id, TaskId::Index(0)).await;
+    let children_build = env.observe(
+        HookPoint::TaskSuccessBeforeChildrenBuild,
+        HookFilter::job(job_id),
+    );
+
+    assert_stale(
+        &env.task_success(
+            job_id,
+            0,
+            replaced_task_instance_id,
+            &[0u8; 4],
+            chain_children(1, MAX_CHILDREN_PER_JOB),
+        )
+        .await,
+        &StaleStateError::InvalidTaskInstanceId,
+        "the replaced instance's report",
+    );
+    assert_eq!(
+        children_build.hits(),
+        0,
+        "the stale report should not get to build its children"
+    );
+    let valid_children = chain_children(2, MAX_CHILDREN_PER_JOB);
+    assert_eq!(
+        env.task_success(
+            job_id,
+            1,
+            valid_task_instance_id,
+            &[0u8; 4],
+            valid_children.clone()
+        )
+        .await?,
+        JobState::Running
+    );
+    assert_eq!(
+        env.task_success(job_id, 0, retry_task_instance_id, &[0u8; 4], Vec::new())
+            .await?,
+        JobState::BlockingOnChildren
+    );
+    assert_eq!(
+        child_task_graphs(env.child_rows(job_id).await),
+        child_task_graphs_of(&valid_children)
+    );
+    env.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn a_report_whose_instance_is_removed_while_it_builds_counts_no_children()
+-> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let holder = env
+        .pause_a_report_holding_the_quota_lock(
+            ExecutionPolicy {
+                max_num_retry: 1,
+                ..ExecutionPolicy::default()
+            },
+            chain_children(1, MAX_CHILDREN_PER_JOB),
+        )
+        .await;
+    let job_id = holder.job_id;
+    let queued_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
+    let queued_children = chain_children(2, 2);
+
+    let mut queued_report = tokio::spawn(env.task_success(
+        job_id,
+        1,
+        queued_task_instance_id,
+        &[0u8; 4],
+        queued_children.clone(),
+    ));
+    assert_waiting(&mut queued_report, "the queued report").await;
+    assert_job_result(
+        &env.task_failure(
+            job_id,
+            TaskId::Index(0),
+            holder.holder_task_instance_id,
+            "timed out",
+        )
+        .await,
+        JobState::Running,
+        "the removed instance's failure",
+    );
+    holder.holder_pause.release();
+
+    assert_stale(
+        &join(holder.holder_report).await,
+        &StaleStateError::InvalidTaskInstanceId,
+        "the removed instance's report",
     );
     assert_job_result(
-        &join(reports.waiter_report).await,
+        &join(queued_report).await,
         JobState::Running,
-        "the waiting report",
+        "the queued report",
     );
     assert_eq!(env.poll_ready_tasks(job_id, 1).await, vec![0]);
     let retry_task_instance_id = env.create_instance(job_id, TaskId::Index(0)).await;
@@ -897,7 +803,7 @@ async fn a_waiting_report_succeeds_once_the_report_in_flight_is_rejected() -> an
     );
     assert_eq!(
         child_task_graphs(env.child_rows(job_id).await),
-        child_task_graphs_of(&reports.waiter_children)
+        child_task_graphs_of(&queued_children)
     );
     env.finish().await;
     Ok(())
@@ -905,35 +811,87 @@ async fn a_waiting_report_succeeds_once_the_report_in_flight_is_rejected() -> an
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
-async fn a_waiting_report_fails_its_task_once_the_report_in_flight_succeeds() -> anyhow::Result<()>
-{
+async fn a_queued_report_succeeds_if_its_children_fit_after_the_earlier_reports()
+-> anyhow::Result<()> {
     let env = TestEnv::start().await;
-    let holder_children = chain_children(1, MAX_CHILDREN_PER_JOB - 1);
-    let total_size = holder_children
-        .iter()
-        .map(CompressedJobSubmission::size)
-        .sum::<u64>();
-    let reports = env
-        .wait_for_a_report_in_flight(ExecutionPolicy::default(), holder_children)
+    let holder_children = chain_children(1, MAX_CHILDREN_PER_JOB - 2);
+    let holder = env
+        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), holder_children.clone())
         .await;
-    let job_id = reports.job_id;
-    let total_size = total_size
-        + reports
-            .waiter_children
-            .iter()
-            .map(CompressedJobSubmission::size)
-            .sum::<u64>();
+    let job_id = holder.job_id;
+    let queued_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
+    let queued_children = chain_children(2, 2);
 
-    reports.holder_reservation.release();
+    let mut queued_report = tokio::spawn(env.task_success(
+        job_id,
+        1,
+        queued_task_instance_id,
+        &[0u8; 4],
+        queued_children.clone(),
+    ));
+    assert_waiting(&mut queued_report, "the queued report").await;
+    holder.holder_pause.release();
+
     assert_job_result(
-        &join(reports.holder_report).await,
+        &join(holder.holder_report).await,
         JobState::Running,
-        "the report in flight",
+        "the earlier report",
     );
     assert_job_result(
-        &join(reports.waiter_report).await,
+        &join(queued_report).await,
+        JobState::BlockingOnChildren,
+        "the queued report",
+    );
+    env.assert_job_state(job_id, JobState::BlockingOnChildren)
+        .await;
+    assert_eq!(
+        child_task_graphs(env.child_rows(job_id).await),
+        child_task_graphs_of(&holder_children)
+            .into_iter()
+            .chain(child_task_graphs_of(&queued_children))
+            .collect::<Vec<_>>()
+    );
+    env.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn a_queued_report_fails_its_task_if_the_earlier_reports_children_leave_no_room()
+-> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let holder_children = chain_children(1, MAX_CHILDREN_PER_JOB - 1);
+    let queued_children = chain_children(2, 2);
+    let total_size = holder_children
+        .iter()
+        .chain(&queued_children)
+        .map(CompressedJobSubmission::size)
+        .sum::<u64>();
+    let holder = env
+        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), holder_children)
+        .await;
+    let job_id = holder.job_id;
+    let queued_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
+
+    let mut queued_report = tokio::spawn(env.task_success(
+        job_id,
+        1,
+        queued_task_instance_id,
+        &[0u8; 4],
+        queued_children,
+    ));
+    assert_waiting(&mut queued_report, "the queued report").await;
+    holder.holder_pause.release();
+
+    assert_job_result(
+        &join(holder.holder_report).await,
+        JobState::Running,
+        "the earlier report",
+    );
+    assert_job_result(
+        &join(queued_report).await,
         JobState::Failed,
-        "the waiting report",
+        "the queued report",
     );
     env.assert_job_state(job_id, JobState::Failed).await;
     assert_eq!(
@@ -953,91 +911,81 @@ async fn a_waiting_report_fails_its_task_once_the_report_in_flight_succeeds() ->
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
-async fn a_report_of_a_removed_instance_holds_no_room_for_its_children() -> anyhow::Result<()> {
+async fn a_report_without_children_succeeds_while_another_report_holds_the_quota_lock()
+-> anyhow::Result<()> {
     let env = TestEnv::start().await;
-    let job_id = env
-        .start_independent_job(
-            2,
-            ExecutionPolicy {
-                max_num_retry: 1,
-                ..ExecutionPolicy::default()
-            },
-            false,
-        )
+    let holder_children = chain_children(1, 2);
+    let holder = env
+        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), holder_children.clone())
         .await;
-    let removed_task_instance_id = env.create_instance(job_id, TaskId::Index(0)).await;
-    let valid_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
-    let valid_children = chain_children(2, 2);
-
-    let removed_reservation = env.pause(
-        HookPoint::TaskSuccessAfterReservation,
-        HookFilter::task_instance(job_id, removed_task_instance_id),
-    );
-    let removed_report = tokio::spawn(env.task_success(
-        job_id,
-        0,
-        removed_task_instance_id,
-        &[0u8; 4],
-        chain_children(1, MAX_CHILDREN_PER_JOB - 1),
-    ));
-    reached(&removed_reservation, 1).await;
-    assert_job_result(
-        &env.task_failure(
-            job_id,
-            TaskId::Index(0),
-            removed_task_instance_id,
-            "timed out",
-        )
-        .await,
-        JobState::Running,
-        "the removed instance's failure",
-    );
-    let valid_wait = env.observe(
-        HookPoint::TaskSuccessBeforeReservationWait,
-        HookFilter::task_instance(job_id, valid_task_instance_id),
-    );
-    let mut valid_report = tokio::spawn(env.task_success(
-        job_id,
-        1,
-        valid_task_instance_id,
-        &[0u8; 4],
-        valid_children.clone(),
-    ));
-    let answered_valid_result = tokio::select! {
-        valid_result = &mut valid_report => Some(valid_result?),
-        reached = valid_wait.reached(1, HOOK_TIMEOUT) => {
-            reached?;
-            None
-        }
-    };
-    removed_reservation.release();
-    let valid_result = match answered_valid_result {
-        Some(valid_result) => valid_result,
-        None => join(valid_report).await,
-    };
+    let job_id = holder.job_id;
+    let other_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
 
     assert_eq!(
-        valid_wait.hits(),
-        0,
-        "the valid report should not wait for the removed instance's report"
-    );
-    assert_job_result(&valid_result, JobState::Running, "the valid report");
-    assert_stale(
-        &join(removed_report).await,
-        &StaleStateError::InvalidTaskInstanceId,
-        "the removed instance's report",
-    );
-    assert_eq!(env.poll_ready_tasks(job_id, 1).await, vec![0]);
-    let retry_task_instance_id = env.create_instance(job_id, TaskId::Index(0)).await;
-    assert_eq!(
-        env.task_success(job_id, 0, retry_task_instance_id, &[0u8; 4], Vec::new())
+        env.task_success(job_id, 1, other_task_instance_id, &[0u8; 4], Vec::new())
             .await?,
-        JobState::BlockingOnChildren
+        JobState::Running
+    );
+    assert!(
+        !holder.holder_report.is_finished(),
+        "the paused report should not be answered"
+    );
+    holder.holder_pause.release();
+
+    assert_job_result(
+        &join(holder.holder_report).await,
+        JobState::BlockingOnChildren,
+        "the paused report",
     );
     assert_eq!(
         child_task_graphs(env.child_rows(job_id).await),
-        child_task_graphs_of(&valid_children)
+        child_task_graphs_of(&holder_children)
     );
+    env.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn reports_with_children_of_different_jobs_do_not_wait_on_each_other() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let holder_children = chain_children(1, 2);
+    let holder = env
+        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), holder_children.clone())
+        .await;
+    let other_job_id = env
+        .start_independent_job(1, ExecutionPolicy::default(), false)
+        .await;
+    let other_task_instance_id = env.create_instance(other_job_id, TaskId::Index(0)).await;
+    let other_children = chain_children(2, 2);
+
+    assert_eq!(
+        env.task_success(
+            other_job_id,
+            0,
+            other_task_instance_id,
+            &[0u8; 4],
+            other_children.clone()
+        )
+        .await?,
+        JobState::BlockingOnChildren
+    );
+    assert!(
+        !holder.holder_report.is_finished(),
+        "the paused report should not be answered"
+    );
+    assert_eq!(
+        child_task_graphs(env.child_rows(other_job_id).await),
+        child_task_graphs_of(&other_children)
+    );
+    holder.holder_pause.release();
+
+    assert_job_result(
+        &join(holder.holder_report).await,
+        JobState::Running,
+        "the paused report",
+    );
+    assert_eq!(env.child_rows(holder.job_id).await, Vec::new());
     env.finish().await;
     Ok(())
 }
@@ -1273,6 +1221,21 @@ fn chain_child(num_tasks: usize) -> CompressedJobSubmission {
     }
 }
 
+/// Asserts that the spawned success report `report` isn't answered within half a second, while it
+/// waits for the lock of its job's child job quota.
+///
+/// # Panics
+///
+/// Panics if the report is answered.
+async fn assert_waiting(report: &mut JoinHandle<JobResult>, what: &str) {
+    const WAIT_WINDOW: Duration = Duration::from_millis(500);
+
+    assert!(
+        tokio::time::timeout(WAIT_WINDOW, report).await.is_err(),
+        "{what} should wait for the lock of its job's child job quota"
+    );
+}
+
 /// # Returns
 ///
 /// `num_children` copies of [`chain_child`] of `num_tasks` tasks.
@@ -1280,13 +1243,6 @@ fn chain_children(num_tasks: usize, num_children: usize) -> Vec<CompressedJobSub
     iter::repeat_with(|| chain_child(num_tasks))
         .take(num_children)
         .collect()
-}
-
-/// # Returns
-///
-/// The compressed serialized task graph of [`chain_child`] of `num_tasks` tasks.
-fn chain_task_graph(num_tasks: usize) -> Vec<u8> {
-    chain_child(num_tasks).compressed_serialized_task_graph
 }
 
 /// # Returns

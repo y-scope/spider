@@ -27,7 +27,7 @@ use tokio::task::JoinError;
 use tokio::task::JoinHandle;
 use tokio_util::task::TaskTracker;
 
-use crate::cache::CheckedReport;
+use crate::cache::CheckedSuccessReport;
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
 use crate::cache::error::StaleStateError;
@@ -456,8 +456,8 @@ impl<
 
     /// Marks a task instance as succeeded, with the child jobs that its report creates.
     ///
-    /// A report with children may wait for the job's other reports in flight (see
-    /// [`SharedJobControlBlock::succeed_task_instance`]).
+    /// A report with children waits for the job's other reports with children that arrived earlier
+    /// (see [`SharedJobControlBlock::succeed_task_instance`]).
     ///
     /// A report may be rejected instead:
     ///
@@ -503,7 +503,7 @@ impl<
                 .get(job_id)
                 .await
                 .ok_or(StorageServerError::JobNotFound(job_id))?;
-            let report = match CheckedReport::create(
+            let report = match CheckedSuccessReport::create(
                 task_outputs,
                 children,
                 this.inner.db.max_statement_payload(),
@@ -523,16 +523,10 @@ impl<
                 .succeed_task_instance(task_instance_id, task_index, report)
                 .await
             {
-                Err(CacheError::ReportRejected(rejection)) => {
-                    return Self::fail_rejected_report(
-                        &jcb,
-                        task_instance_id,
-                        task_index,
-                        &rejection,
-                    )
-                    .await;
-                }
-                Err(rejection @ CacheError::TaskOutputsLengthMismatch { .. }) => {
+                Err(
+                    rejection @ (CacheError::ReportRejected(_)
+                    | CacheError::TaskOutputsLengthMismatch { .. }),
+                ) => {
                     return Self::fail_rejected_report(
                         &jcb,
                         task_instance_id,

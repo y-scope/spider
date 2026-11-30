@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::ops::Add;
-use std::ops::Sub;
 
 use spider_core::job::JobState;
 use spider_core::task::TaskIndex;
@@ -251,20 +250,6 @@ impl Add for ChildJobUsage {
         Self {
             count: self.count.saturating_add(other.count),
             size: self.size.saturating_add(other.size),
-        }
-    }
-}
-
-impl Sub for ChildJobUsage {
-    type Output = Self;
-
-    /// # Returns
-    ///
-    /// The usage of the children of `self` without those of `other`, saturating at zero.
-    fn sub(self, other: Self) -> Self {
-        Self {
-            count: self.count.saturating_sub(other.count),
-            size: self.size.saturating_sub(other.size),
         }
     }
 }

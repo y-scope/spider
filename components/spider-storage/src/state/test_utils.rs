@@ -1,10 +1,13 @@
 use std::collections::VecDeque;
+use std::future::poll_fn;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::task::Poll;
 
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
@@ -31,7 +34,7 @@ use spider_core::types::resource_group::ExternalResourceGroupCredentials;
 use spider_core::types::scheduler::RegisteredScheduler;
 use spider_utils::shutdown::ShutdownHandle;
 
-use crate::cache::CheckedReport;
+use crate::cache::CheckedSuccessReport;
 use crate::cache::error::InternalError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::task::PreparedChild;
@@ -581,11 +584,11 @@ pub fn create_test_task_graph_input_with_num_inputs(num_inputs: usize) -> TaskGr
 /// # Panics
 ///
 /// Panics if the report is over a limit of one report.
-pub fn create_test_checked_report(
+pub fn create_test_checked_success_report(
     task_outputs: Vec<TaskOutput>,
     children: Vec<CompressedJobSubmission>,
-) -> CheckedReport {
-    CheckedReport::create(task_outputs, children, u64::MAX)
+) -> CheckedSuccessReport {
+    CheckedSuccessReport::create(task_outputs, children, u64::MAX)
         .expect("the report should be within the limits of one report")
 }
 
@@ -733,6 +736,15 @@ pub async fn create_test_jcb_with_independent_tasks(
     .await
     .expect("JCB creation should succeed");
     (jcb, receivers)
+}
+
+/// Polls `future` once.
+///
+/// # Returns
+///
+/// Whether `future` is pending.
+pub async fn is_pending(mut future: Pin<&mut impl Future>) -> bool {
+    poll_fn(|context| Poll::Ready(future.as_mut().poll(context).is_pending())).await
 }
 
 /// # Returns

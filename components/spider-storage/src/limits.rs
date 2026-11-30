@@ -8,8 +8,8 @@
 //!   * The report's children against [`MAX_REPORT_CHILDREN_SIZE`].
 //!   * The children's depth against [`MAX_DEPTH`].
 //!   * The children of the job's succeeded tasks, with the report's, against
-//!     [`MAX_CHILDREN_PER_JOB`] and [`MAX_JOB_CHILDREN_SIZE`]. A report that only the job's other
-//!     reports in flight leave no room for waits for one of them to end instead.
+//!     [`MAX_CHILDREN_PER_JOB`] and [`MAX_JOB_CHILDREN_SIZE`]. A job's reports with children are
+//!     checked and stored one at a time, so the check is exact.
 //! * A task's [`TaskContext`](spider_tdl::TaskContext) checks its own children early. The service
 //!   doesn't rely on it.
 //! * The tree planner treats a job's children over the per-job limits as a broken invariant

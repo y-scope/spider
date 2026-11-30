@@ -6,4 +6,4 @@ mod sync;
 pub mod task;
 pub mod tree;
 
-pub use child_job_quota::CheckedReport;
+pub use child_job_quota::CheckedSuccessReport;

@@ -1,7 +1,6 @@
 use spider_core::job::JobState;
 use spider_core::task::TaskState;
 use spider_core::types::id::JobId;
-use spider_core::types::id::TaskInstanceId;
 use spider_utils::wire::WireError;
 
 use crate::db::DbError;
@@ -99,8 +98,9 @@ pub enum InternalError {
     #[error("job {0:?} is cancelled, but it is not the root of its tree")]
     NonRootCancelled(JobId),
 
-    /// A broken invariant: [`SharedJobControlBlock::succeed_task_instance`] counts every report's
-    /// children against the limits of one job before it stores them.
+    /// A broken invariant: [`SharedJobControlBlock::succeed_task_instance`] checks every report's
+    /// children against the limits of one job, and counts them as it stores them, while no other
+    /// report with children of the job is in flight.
     ///
     /// [`SharedJobControlBlock::succeed_task_instance`]:
     ///     crate::cache::job::SharedJobControlBlock::succeed_task_instance
@@ -115,9 +115,6 @@ pub enum InternalError {
         count: usize,
         size: u64,
     },
-
-    #[error("the child job reservation of task instance {0:?} was lost before its commit")]
-    ChildJobReservationLost(TaskInstanceId),
 
     #[error("task index out of bound")]
     TaskIndexOutOfBound,
@@ -193,9 +190,6 @@ pub enum StaleStateError {
 
     #[error("the task instance ID is not valid")]
     InvalidTaskInstanceId,
-
-    #[error("a copy of the success report of the task instance is in flight")]
-    TaskReportInFlight,
 
     #[error("job no longer running")]
     JobNoLongerRunning,
