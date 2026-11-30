@@ -1772,6 +1772,46 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_report_with_children_queued_while_its_job_leaves_running_is_stale()
+    -> anyhow::Result<()> {
+        let jcb = create_running_test_jcb(JOB_ID).await?;
+        register_test_task_instance(&jcb, 0, TASK_INSTANCE_ID).await?;
+        let tcb = task_control_block(&jcb, 0).await;
+        let child_job_quota_guard = jcb.inner.child_job_quota.lock().await;
+
+        let mut report = pin!(jcb.succeed_task_instance(
+            TASK_INSTANCE_ID,
+            0,
+            create_test_checked_success_report(
+                vec![vec![0u8; 4]],
+                vec![create_test_child_submission(0)]
+            ),
+        ));
+        assert!(
+            is_pending(report.as_mut()).await,
+            "the report should wait for the quota lock"
+        );
+        jcb.apply_tree_state(JobState::Running, JobState::Failed)
+            .await?;
+        drop(child_job_quota_guard);
+
+        let result = tokio::time::timeout(WAIT_TIMEOUT, report).await?;
+        assert!(
+            matches!(
+                result,
+                Err(CacheError::StaleState(StaleStateError::JobNoLongerRunning))
+            ),
+            "a report queued while its job left running gave {result:?}"
+        );
+        assert_eq!(tcb.num_prepared_children().await, 0);
+        assert_eq!(
+            jcb.inner.child_job_quota.committed_usage(),
+            ChildJobUsage::default()
+        );
+        Ok(())
+    }
+
     #[cfg(feature = "test-hooks")]
     #[tokio::test]
     async fn a_report_removed_while_it_builds_counts_nothing_and_lets_the_queued_one_in()
