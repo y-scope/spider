@@ -1450,6 +1450,26 @@ impl<FirstType: Send + 'static, SecondType: Send + 'static> Race<FirstType, Seco
         }
     }
 
+    /// Releases the first RPC's round.
+    ///
+    /// # Returns
+    ///
+    /// A tuple containing:
+    ///
+    /// * The result of the first RPC.
+    /// * The result of the second RPC.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the paused hook fired more than once.
+    pub async fn finish(self) -> (FirstType, SecondType) {
+        self.pause_hook.release();
+        let first = join(self.first_join_handle).await;
+        let second = join(self.second_join_handle).await;
+        assert_eq!(self.pause_hook.hits(), 1);
+        (first, second)
+    }
+
     /// Like [`Self::start`], for two RPCs whose events are both submitted by `job_id`: waits until
     /// `first` has submitted its event before running `second`, so that `first`'s submission is
     /// never taken for `second`'s.
@@ -1457,7 +1477,7 @@ impl<FirstType: Send + 'static, SecondType: Send + 'static> Race<FirstType, Seco
     /// # Returns
     ///
     /// The race, with `first`'s round still paused.
-    pub async fn start_on_one_job(
+    pub(crate) async fn start_on_one_job(
         env: &TestEnv,
         point: HookPoint,
         filter: HookFilter,
@@ -1477,26 +1497,6 @@ impl<FirstType: Send + 'static, SecondType: Send + 'static> Race<FirstType, Seco
             first_join_handle,
             second_join_handle,
         }
-    }
-
-    /// Releases the first RPC's round.
-    ///
-    /// # Returns
-    ///
-    /// A tuple containing:
-    ///
-    /// * The result of the first RPC.
-    /// * The result of the second RPC.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the paused hook fired more than once.
-    pub async fn finish(self) -> (FirstType, SecondType) {
-        self.pause_hook.release();
-        let first = join(self.first_join_handle).await;
-        let second = join(self.second_join_handle).await;
-        assert_eq!(self.pause_hook.hits(), 1);
-        (first, second)
     }
 }
 
