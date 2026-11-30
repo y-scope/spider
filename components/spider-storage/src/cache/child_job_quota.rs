@@ -4,11 +4,14 @@ use spider_core::types::io::TaskOutput;
 use tokio::sync::Mutex;
 use tokio::sync::MutexGuard;
 
+use crate::cache::error::ChildPreparationError;
 use crate::cache::error::ReportRejection;
 use crate::cache::task::PreparedChild;
 use crate::cache::tree::ChildJobUsage;
 use crate::job_submission::CompressedJobSubmission;
+use crate::job_submission::JobSubmissionError;
 use crate::limits::MAX_CHILDREN_PER_JOB;
+use crate::limits::MAX_JOB_CHILDREN_DECOMPRESSED_SIZE;
 use crate::limits::MAX_JOB_CHILDREN_SIZE;
 use crate::limits::MAX_REPORT_CHILDREN_SIZE;
 use crate::limits::MAX_REPORT_OUTPUTS_SIZE;
@@ -114,7 +117,7 @@ impl CheckedChildren {
 }
 
 /// The child job quota of one job, which counts the children of the job's succeeded tasks against
-/// the job's per-job child limits.
+/// the job's per-job child limits and [`MAX_JOB_CHILDREN_DECOMPRESSED_SIZE`].
 ///
 /// A success report with children holds the quota's lock from before its admission until its task
 /// instance succeeds, or until the report ends otherwise:
@@ -127,7 +130,7 @@ impl CheckedChildren {
 /// A report without children never takes the lock.
 #[derive(Default)]
 pub(super) struct ChildJobQuota {
-    committed_usage: Mutex<ChildJobUsage>,
+    committed_children: Mutex<CommittedChildren>,
 }
 
 impl ChildJobQuota {
@@ -138,7 +141,7 @@ impl ChildJobQuota {
     /// The guard of the quota's lock.
     pub(super) async fn lock(&self) -> ChildJobQuotaGuard<'_> {
         ChildJobQuotaGuard {
-            committed_usage: self.committed_usage.lock().await,
+            committed_children: self.committed_children.lock().await,
         }
     }
 }
@@ -153,10 +156,10 @@ impl ChildJobQuota {
     ///
     /// Panics if the quota is locked.
     pub(super) fn committed_usage(&self) -> ChildJobUsage {
-        *self
-            .committed_usage
+        self.committed_children
             .try_lock()
             .expect("the quota should be unlocked once its reports have ended")
+            .usage
     }
 
     /// Prepares `children` under the quota's lock, with no limit on the size of a child.
@@ -197,7 +200,7 @@ impl ChildJobQuota {
 /// * `'quota` - The lifetime of the locked quota.
 #[must_use = "dropping the guard unlocks the quota"]
 pub(super) struct ChildJobQuotaGuard<'quota> {
-    committed_usage: MutexGuard<'quota, ChildJobUsage>,
+    committed_children: MutexGuard<'quota, CommittedChildren>,
 }
 
 impl<'quota> ChildJobQuotaGuard<'quota> {
@@ -214,12 +217,16 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
     ///
     /// * [`ReportRejection::JobChildrenTooLarge`] if the children of the job's succeeded tasks
     ///   leave no room for `checked_children`.
-    /// * [`ReportRejection::InvalidChild`] if [`PreparedChild::create`] fails for a child.
+    /// * [`ReportRejection::JobChildrenDecompressedTooLarge`] if the children of the job's
+    ///   succeeded tasks with `checked_children` decompress to more than
+    ///   [`MAX_JOB_CHILDREN_DECOMPRESSED_SIZE`] bytes.
+    /// * [`ReportRejection::InvalidChild`] if [`PreparedChild::create`] fails otherwise for a
+    ///   child.
     pub(super) async fn prepare_children(
         self,
         checked_children: CheckedChildren,
     ) -> Result<PreparedChildren<'quota>, ReportRejection> {
-        let usage = *self.committed_usage + checked_children.usage;
+        let usage = self.committed_children.usage + checked_children.usage;
         if !usage.is_within_job_limits() {
             return Err(ReportRejection::JobChildrenTooLarge {
                 count: usage.count,
@@ -228,14 +235,27 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
                 size_limit: MAX_JOB_CHILDREN_SIZE,
             });
         }
+        let mut decompressed_size = self.committed_children.decompressed_size;
         let mut children = Vec::with_capacity(checked_children.children.len());
         for (index, child) in checked_children.children.into_iter().enumerate() {
             // Building a child is CPU-bound and its awaits complete immediately, so without this
             // yield, a report of many children would hold its runtime worker until all are built.
             tokio::task::yield_now().await;
-            let prepared_child = Box::pin(PreparedChild::create(child))
-                .await
-                .map_err(|source| ReportRejection::InvalidChild { index, source })?;
+            let prepared_child = Box::pin(PreparedChild::create(
+                child,
+                MAX_JOB_CHILDREN_DECOMPRESSED_SIZE.saturating_sub(decompressed_size),
+            ))
+            .await
+            .map_err(|source| match source {
+                ChildPreparationError::Submission(JobSubmissionError::DecompressedTooLarge {
+                    ..
+                }) => ReportRejection::JobChildrenDecompressedTooLarge {
+                    limit: MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
+                },
+                source => ReportRejection::InvalidChild { index, source },
+            })?;
+            decompressed_size =
+                decompressed_size.saturating_add(prepared_child.decompressed_size());
             children.push(prepared_child);
         }
         Ok(PreparedChildren {
@@ -267,10 +287,23 @@ impl PreparedChildren<'_> {
     ///
     /// The prepared children, in report order, for the task to store.
     pub(super) fn commit(mut self) -> Vec<PreparedChild> {
-        *self.quota_guard.committed_usage =
-            *self.quota_guard.committed_usage + ChildJobUsage::of(&self.children);
+        let committed_children = &mut *self.quota_guard.committed_children;
+        committed_children.usage = committed_children.usage + ChildJobUsage::of(&self.children);
+        committed_children.decompressed_size = self
+            .children
+            .iter()
+            .fold(committed_children.decompressed_size, |size, child| {
+                size.saturating_add(child.decompressed_size())
+            });
         self.children
     }
+}
+
+/// The children of a job's succeeded tasks.
+#[derive(Default)]
+struct CommittedChildren {
+    usage: ChildJobUsage,
+    decompressed_size: u64,
 }
 
 #[cfg(test)]
@@ -456,6 +489,13 @@ mod tests {
                 size: 2 * child_size,
             }
         );
+        assert_eq!(
+            quota.committed_children.try_lock()?.decompressed_size,
+            committed_children
+                .iter()
+                .map(PreparedChild::decompressed_size)
+                .sum::<u64>()
+        );
         Ok(())
     }
 
@@ -475,17 +515,17 @@ mod tests {
             "the preparation should yield before it builds a child"
         );
         assert!(
-            quota.committed_usage.try_lock().is_err(),
+            quota.committed_children.try_lock().is_err(),
             "the quota should stay locked while children are built"
         );
         let prepared_children = preparation.await?;
         assert!(
-            quota.committed_usage.try_lock().is_err(),
+            quota.committed_children.try_lock().is_err(),
             "the prepared children should keep the quota locked"
         );
 
         drop(prepared_children);
-        assert_eq!(*quota.committed_usage.try_lock()?, ChildJobUsage::default());
+        assert_eq!(quota.committed_usage(), ChildJobUsage::default());
         Ok(())
     }
 
@@ -504,7 +544,10 @@ mod tests {
             },
         ] {
             let quota = ChildJobQuota {
-                committed_usage: Mutex::new(committed_usage),
+                committed_children: Mutex::new(CommittedChildren {
+                    usage: committed_usage,
+                    decompressed_size: 0,
+                }),
             };
             let result = quota
                 .lock()
@@ -549,6 +592,75 @@ mod tests {
                     }
             );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn children_decompressing_over_the_job_limit_with_the_committed_ones_are_rejected()
+    -> anyhow::Result<()> {
+        let child_decompressed_size =
+            PreparedChild::create(create_test_child_submission(0), u64::MAX)
+                .await?
+                .decompressed_size();
+        let quota_with_decompressed_size = |decompressed_size: u64| ChildJobQuota {
+            committed_children: Mutex::new(CommittedChildren {
+                usage: ChildJobUsage::default(),
+                decompressed_size,
+            }),
+        };
+        let prepare_and_commit = async |quota: &ChildJobQuota, num_children: u8| {
+            quota
+                .lock()
+                .await
+                .prepare_children(checked_children(create_test_child_submissions(
+                    num_children,
+                )))
+                .await
+                .map(PreparedChildren::commit)
+        };
+
+        let assert_over_limit = async |quota: &ChildJobQuota, num_children: u8| {
+            let committed_decompressed_size = quota
+                .committed_children
+                .try_lock()
+                .expect("the quota should be unlocked")
+                .decompressed_size;
+            let result = prepare_and_commit(quota, num_children).await.map(drop);
+            assert!(
+                matches!(
+                    result,
+                    Err(ReportRejection::JobChildrenDecompressedTooLarge {
+                        limit: MAX_JOB_CHILDREN_DECOMPRESSED_SIZE
+                    })
+                ),
+                "{num_children} children decompressing one byte over the limit gave {:?}",
+                result.err()
+            );
+            assert_eq!(
+                quota
+                    .committed_children
+                    .try_lock()
+                    .expect("the quota should be unlocked")
+                    .decompressed_size,
+                committed_decompressed_size
+            );
+        };
+
+        let quota = quota_with_decompressed_size(
+            MAX_JOB_CHILDREN_DECOMPRESSED_SIZE - 2 * child_decompressed_size + 1,
+        );
+        assert_over_limit(&quota, 2).await;
+        prepare_and_commit(&quota, 1).await?;
+        assert_over_limit(&quota, 1).await;
+
+        let quota = quota_with_decompressed_size(
+            MAX_JOB_CHILDREN_DECOMPRESSED_SIZE - 2 * child_decompressed_size,
+        );
+        assert_eq!(prepare_and_commit(&quota, 2).await?.len(), 2);
+        assert_eq!(
+            quota.committed_children.try_lock()?.decompressed_size,
+            MAX_JOB_CHILDREN_DECOMPRESSED_SIZE
+        );
         Ok(())
     }
 }

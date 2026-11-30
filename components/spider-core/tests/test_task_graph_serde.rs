@@ -378,8 +378,6 @@ const TASK_GRAPH_IN_JSON: &str = r#"{
 
 #[test]
 fn test_serde() {
-    const MAX_JSON_SIZE: u64 = 1024 * 1024;
-
     // Test JSON serde
     let task_graph =
         TaskGraph::from_json(TASK_GRAPH_IN_JSON).expect("deserialization from JSON should succeed");
@@ -414,7 +412,7 @@ fn test_serde() {
         .to_zstd_compressed_json()
         .expect("serialization to zstd-compressed JSON should succeed");
     let deserialized_task_graph_from_compressed_json =
-        TaskGraph::from_zstd_compressed_json(&compressed_task_graph_json, MAX_JSON_SIZE)
+        TaskGraph::from_zstd_compressed_json(&compressed_task_graph_json)
             .expect("deserialization from zstd-compressed JSON should succeed");
     assert_eq!(task_graph, deserialized_task_graph_from_compressed_json);
 }

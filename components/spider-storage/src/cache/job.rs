@@ -1553,6 +1553,7 @@ mod tests {
     use crate::cache::error::InternalError;
     use crate::cache::task::SharedTaskControlBlock;
     use crate::cache::tree::ChildJobUsage;
+    use crate::limits::MAX_JOB_CHILDREN_DECOMPRESSED_SIZE;
     use crate::state::test_utils::TestJcb;
     use crate::state::test_utils::create_test_checked_success_report;
     use crate::state::test_utils::create_test_child_submission;
@@ -1911,7 +1912,11 @@ mod tests {
         let grandchild = SharedJobControlBlock::from_prepared_child(
             GRANDCHILD_ID,
             &child,
-            PreparedChild::create(create_test_child_submission_with_independent_tasks(2)).await?,
+            PreparedChild::create(
+                create_test_child_submission_with_independent_tasks(2),
+                MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
+            )
+            .await?,
         )
         .await;
 
@@ -1962,7 +1967,11 @@ mod tests {
         let child = SharedJobControlBlock::from_prepared_child(
             CHILD_ID,
             &parent,
-            PreparedChild::create(create_test_child_submission_with_independent_tasks(2)).await?,
+            PreparedChild::create(
+                create_test_child_submission_with_independent_tasks(2),
+                MAX_JOB_CHILDREN_DECOMPRESSED_SIZE,
+            )
+            .await?,
         )
         .await;
 

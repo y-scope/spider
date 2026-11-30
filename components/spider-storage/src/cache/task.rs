@@ -329,12 +329,14 @@ pub struct PreparedChild {
     graph: TaskGraph,
     num_tasks: usize,
     submission: ValidatedCompressedJobSubmission,
+    decompressed_size: u64,
 }
 
 impl PreparedChild {
     /// Factory function.
     ///
-    /// Validates `submission` and builds the child's task graph from it.
+    /// Validates `submission`, whose task graph and job inputs decompress to at most
+    /// `max_decompressed_size` bytes, and builds the child's task graph from it.
     ///
     /// # Returns
     ///
@@ -344,20 +346,23 @@ impl PreparedChild {
     ///
     /// Returns an error if:
     ///
-    /// * Forwards [`ValidatedJobSubmission::create`]'s return values on failure.
+    /// * Forwards [`ValidatedJobSubmission::create_bounded`]'s return values on failure.
     /// * Forwards [`TaskGraph::from_parts`]'s return values on failure.
     pub async fn create(
         submission: CompressedJobSubmission,
+        max_decompressed_size: u64,
     ) -> Result<Self, ChildPreparationError> {
         let CompressedJobSubmission {
             compressed_serialized_task_graph,
             compressed_serialized_job_inputs,
         } = submission;
-        let validated_submission = ValidatedJobSubmission::create(
+        let validated_submission = ValidatedJobSubmission::create_bounded(
             compressed_serialized_task_graph,
             compressed_serialized_job_inputs,
+            max_decompressed_size,
         )?;
         let num_tasks = validated_submission.task_graph().get_num_tasks();
+        let decompressed_size = validated_submission.decompressed_size();
         let (submitted_task_graph, task_graph_input, submission) =
             validated_submission.into_parts();
         let graph = TaskGraph::from_parts(submitted_task_graph, task_graph_input).await?;
@@ -365,6 +370,7 @@ impl PreparedChild {
             graph,
             num_tasks,
             submission,
+            decompressed_size,
         })
     }
 
@@ -374,6 +380,14 @@ impl PreparedChild {
     #[must_use]
     pub const fn submission(&self) -> &ValidatedCompressedJobSubmission {
         &self.submission
+    }
+
+    /// # Returns
+    ///
+    /// The number of bytes that the child's compressed task graph and job inputs decompress to.
+    #[must_use]
+    pub const fn decompressed_size(&self) -> u64 {
+        self.decompressed_size
     }
 
     /// Consumes the prepared child and returns its task graph and the number of tasks in it.

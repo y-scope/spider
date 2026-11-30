@@ -333,8 +333,6 @@ async fn child_submissions_preserve_storage_encoding_and_submission_order() -> a
     use spider_core::task::TaskGraph;
     use spider_core::types::io::TaskGraphInput;
 
-    const MAX_DECOMPRESSED_SIZE: u64 = 1024 * 1024;
-
     let mut handle = ExecutorHandle::spawn();
     for count in [2_u64, 1] {
         handle
@@ -350,10 +348,8 @@ async fn child_submissions_preserve_storage_encoding_and_submission_order() -> a
         assert_eq!(decode_single_output::<u64>(&outputs), count);
         assert_eq!(u64::try_from(children.len())?, count);
         for (index, child) in children.iter().enumerate() {
-            let graph = TaskGraph::from_zstd_compressed_json(
-                &child.compressed_serialized_task_graph,
-                MAX_DECOMPRESSED_SIZE,
-            )?;
+            let graph =
+                TaskGraph::from_zstd_compressed_json(&child.compressed_serialized_task_graph)?;
             assert_eq!(graph.get_num_tasks(), 1);
             assert_eq!(
                 graph
@@ -365,7 +361,6 @@ async fn child_submissions_preserve_storage_encoding_and_submission_order() -> a
             );
             let inputs = TaskGraphInput::from_zstd_compressed_bytes(
                 &child.compressed_serialized_job_inputs,
-                MAX_DECOMPRESSED_SIZE,
             )?;
             let inputs = inputs.into_positional_inputs(|bytes| bytes);
             assert_eq!(inputs, vec![rmp_serde::to_vec(&u64::try_from(index)?)?]);

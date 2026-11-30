@@ -253,6 +253,9 @@ pub enum ReportRejection {
         size_limit: u64,
     },
 
+    #[error("child jobs would bring the job to more than {limit} decompressed bytes per job")]
+    JobChildrenDecompressedTooLarge { limit: u64 },
+
     #[error("child job {index} is invalid: {source}")]
     InvalidChild {
         index: usize,
