@@ -1,5 +1,4 @@
 use spider_core::job::JobState;
-use spider_core::task::TaskIndex;
 use spider_core::task::TaskState;
 use spider_core::types::id::JobId;
 use spider_core::types::id::TaskInstanceId;
@@ -194,9 +193,6 @@ pub enum StaleStateError {
 
     #[error("the task instance ID is not valid")]
     InvalidTaskInstanceId,
-
-    #[error("task {0} not found in the job")]
-    TaskNotFound(TaskIndex),
 
     #[error("a copy of the success report of the task instance is in flight")]
     TaskReportInFlight,

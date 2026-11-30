@@ -462,7 +462,7 @@ impl<
     ///
     /// Returns an error if:
     ///
-    /// * [`StaleStateError::TaskNotFound`] if the job has no task `task_index`.
+    /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
     /// * [`InternalError::TaskGraphCorrupted`] if:
     ///   * The job's count of incomplete tasks is already 0.
     ///   * No incomplete tasks remain while new ready tasks are generated.
@@ -505,7 +505,7 @@ impl<
             None => {
                 job.task_graph
                     .get_task_control_block(task_index)
-                    .ok_or(StaleStateError::TaskNotFound(task_index))?
+                    .ok_or(InternalError::TaskIndexOutOfBound)?
                     .succeed_task_instance_without_children(
                         task_instance_id,
                         task_outputs,
@@ -676,7 +676,7 @@ impl<
     ///
     /// Returns an error if:
     ///
-    /// * [`StaleStateError::TaskNotFound`] if the job has no task of the task index.
+    /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
     /// * [`InternalError::UndefinedCommitTask`] if the job has no commit task.
     /// * [`InternalError::UndefinedCleanupTask`] if the job has no cleanup task.
     /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
@@ -703,7 +703,7 @@ impl<
                 let task_state = job
                     .task_graph
                     .get_task_control_block(task_index)
-                    .ok_or(StaleStateError::TaskNotFound(task_index))?
+                    .ok_or(InternalError::TaskIndexOutOfBound)?
                     .fail_task_instance(task_instance_id, error_message.clone())
                     .await?;
 
@@ -909,7 +909,7 @@ impl<
     /// Returns an error if:
     ///
     /// * [`ReportRejection::TooDeep`] if the children would be deeper than [`MAX_DEPTH`].
-    /// * [`StaleStateError::TaskNotFound`] if the job has no task `task_index`.
+    /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
     /// * [`StaleStateError::TaskReportInFlight`] if a copy of the report holds a reservation.
     /// * [`ReportRejection::JobChildrenTooLarge`] if the children of the job's succeeded tasks
     ///   leave no room for the report's.
@@ -938,7 +938,7 @@ impl<
             let tcb = job
                 .task_graph
                 .get_task_control_block(task_index)
-                .ok_or(StaleStateError::TaskNotFound(task_index))?;
+                .ok_or(InternalError::TaskIndexOutOfBound)?;
             let reservation = tcb
                 .reserve_children(
                     task_instance_id,
