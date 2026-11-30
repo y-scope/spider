@@ -19,6 +19,9 @@ spec:
         {{- include "spider.labels" . | nindent 8 }}
         app.kubernetes.io/component: "storage"
     spec:
+      {{- with .Values.scheduling.storage }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
       containers:
         - name: "storage"
           image: {{ include "spider.imageRef" (dict "root" . "component" "storage") | quote }}

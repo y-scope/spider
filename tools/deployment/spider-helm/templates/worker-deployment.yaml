@@ -19,6 +19,9 @@ spec:
         {{- include "spider.labels" $ | nindent 8 }}
         app.kubernetes.io/component: {{ printf "worker-%s" .name | quote }}
     spec:
+      {{- with $.Values.scheduling.worker }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
       {{- with $.Values.spiderConfig.worker.service_account_name }}
       serviceAccountName: {{ tpl . $ | quote }}
       {{- end }}
