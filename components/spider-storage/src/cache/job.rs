@@ -18,14 +18,14 @@ use spider_core::types::io::TaskOutput;
 use tokio::sync::RwLockReadGuard;
 use tokio::sync::RwLockWriteGuard;
 
+use crate::cache::child_job_quota::CheckedChildren;
+use crate::cache::child_job_quota::CheckedReport;
+use crate::cache::child_job_quota::ChildJobReservation;
+use crate::cache::child_job_quota::Reservation;
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
 use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
-use crate::cache::reservation::CheckedChildren;
-use crate::cache::reservation::CheckedReport;
-use crate::cache::reservation::ReportReservation;
-use crate::cache::reservation::Reservation;
 use crate::cache::task::PreparedChild;
 use crate::cache::task::SharedTaskControlBlock;
 use crate::cache::task::TaskGraph;
@@ -895,7 +895,7 @@ impl<
     /// The reservation proceeds as follows:
     ///
     /// * The report is admitted if the task instance can still succeed with it.
-    /// * The admitted report reserves room for its children in the job's ledger.
+    /// * The admitted report reserves room for its children in the job's child job quota.
     /// * While only the job's other reports in flight leave no room for them, the report waits,
     ///   holding no lock, for one of those to end, then tries again from its admission.
     ///
@@ -1301,10 +1301,10 @@ impl<
     }
 }
 
-/// A success report whose children are reserved in its job's ledger and prepared.
+/// A success report whose children are reserved in its job's child job quota and prepared.
 struct ReservedReport {
     tcb: SharedTaskControlBlock,
-    reservation: ReportReservation,
+    reservation: ChildJobReservation,
     prepared_children: Vec<PreparedChild>,
 }
 
@@ -1716,12 +1716,12 @@ mod tests {
             JobState::Running
         );
         assert_eq!(
-            tcb.child_reservations_usage().await,
+            tcb.child_job_quota_usage().await,
             (ChildJobUsage::default(), ChildJobUsage::default())
         );
         drop(in_flight);
         assert_eq!(
-            tcb.child_reservations_usage().await,
+            tcb.child_job_quota_usage().await,
             (ChildJobUsage::default(), ChildJobUsage::default())
         );
         Ok(())
@@ -1766,7 +1766,7 @@ mod tests {
             );
         }
         assert_eq!(
-            tcb.child_reservations_usage().await,
+            tcb.child_job_quota_usage().await,
             (ChildJobUsage::default(), ONE)
         );
 
@@ -1785,7 +1785,7 @@ mod tests {
             .await?;
         partial_mutation_guard.disarm();
         assert_eq!(
-            tcb.child_reservations_usage().await,
+            tcb.child_job_quota_usage().await,
             (ONE, ChildJobUsage::default())
         );
         Ok(())
@@ -1830,11 +1830,11 @@ mod tests {
         );
         let waiter_tcb = task_control_block(&jcb, 1).await;
         assert!(
-            !is_pending(pin!(waiter_tcb.child_reservations_usage()).as_mut()).await,
+            !is_pending(pin!(waiter_tcb.child_job_quota_usage()).as_mut()).await,
             "a waiting report should hold no lock of its task"
         );
         assert_eq!(
-            tcb.child_reservations_usage().await,
+            tcb.child_job_quota_usage().await,
             (ChildJobUsage::default(), AT_LIMITS)
         );
 
@@ -1844,7 +1844,7 @@ mod tests {
             JobState::Running
         );
         assert_eq!(
-            tcb.child_reservations_usage().await,
+            tcb.child_job_quota_usage().await,
             (
                 ChildJobUsage {
                     count: 1,
@@ -1919,7 +1919,7 @@ mod tests {
             "the commit should wake the report to find no room"
         );
         assert_eq!(
-            committer_tcb.child_reservations_usage().await,
+            committer_tcb.child_job_quota_usage().await,
             (committed, ONE)
         );
 
@@ -1929,7 +1929,7 @@ mod tests {
             JobState::Running
         );
         assert_eq!(
-            committer_tcb.child_reservations_usage().await,
+            committer_tcb.child_job_quota_usage().await,
             (
                 committed
                     + ChildJobUsage {

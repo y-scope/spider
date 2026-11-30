@@ -1,4 +1,4 @@
-//! Success reports of a job's tasks, and their reservations against the job's per-job child limits.
+//! Success reports of a job's tasks, and the child job quota that their children reserve room in.
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -133,8 +133,8 @@ impl CheckedChildren {
     }
 }
 
-/// The ledger of one job's children, counted against the job's per-job child limits: the children
-/// of its succeeded tasks, and the children of its success reports in flight.
+/// The child job quota of one job, which counts the job's children against its per-job child
+/// limits: the children of its succeeded tasks, and the children of its success reports in flight.
 ///
 /// A success report with children reserves room for them before it builds them, and commits the
 /// reservation once its task instance succeeds:
@@ -143,15 +143,15 @@ impl CheckedChildren {
 /// * A report that only the reports in flight leave no room for waits until one of them ends.
 /// * A copy of a report in flight is turned away.
 ///
-/// The ledger isn't fair: a report that arrives later may take the room that a waiting report waits
+/// The quota isn't fair: a report that arrives later may take the room that a waiting report waits
 /// for. A waiting report is delayed by the reports in flight, never failed by them.
 #[derive(Default)]
-pub(super) struct ChildReservations {
-    state: Mutex<LedgerState>,
+pub(super) struct ChildJobQuota {
+    state: Mutex<QuotaState>,
     released: Arc<Notify>,
 }
 
-impl ChildReservations {
+impl ChildJobQuota {
     /// Reserves room for `children_usage`, the children of a success report of the task instance
     /// `task_instance_id`.
     ///
@@ -196,8 +196,8 @@ impl ChildReservations {
         state.in_flight_total = state.in_flight_total + children_usage;
         state.debug_assert_invariant();
         drop(state);
-        Reservation::Reserved(ReportReservation {
-            child_reservations: Some(Arc::clone(self)),
+        Reservation::Reserved(ChildJobReservation {
+            child_job_quota: Some(Arc::clone(self)),
             task_instance_id,
             reservation_id,
             children_usage,
@@ -206,7 +206,7 @@ impl ChildReservations {
 
     /// Releases the reservation of the report of the task instance `task_instance_id`, if any,
     /// whose instance has left its task's instance pool.
-    pub(super) fn abandon(&self, task_instance_id: TaskInstanceId) {
+    pub(super) fn release(&self, task_instance_id: TaskInstanceId) {
         let mut state = self.lock();
         if state.release(task_instance_id) {
             self.released.notify_waiters();
@@ -215,8 +215,8 @@ impl ChildReservations {
     }
 
     /// Releases the reservation `reservation_id` of the report of the task instance
-    /// `task_instance_id`, if the ledger still holds it.
-    fn release(&self, task_instance_id: TaskInstanceId, reservation_id: ReservationId) {
+    /// `task_instance_id`, if the quota still holds it.
+    fn release_reservation(&self, task_instance_id: TaskInstanceId, reservation_id: ReservationId) {
         let mut state = self.lock();
         if state.release_reservation(task_instance_id, reservation_id) {
             self.released.notify_waiters();
@@ -224,13 +224,13 @@ impl ChildReservations {
         drop(state);
     }
 
-    fn lock(&self) -> MutexGuard<'_, LedgerState> {
+    fn lock(&self) -> MutexGuard<'_, QuotaState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[cfg(test)]
-impl ChildReservations {
+impl ChildJobQuota {
     /// # Returns
     ///
     /// A tuple containing:
@@ -243,10 +243,10 @@ impl ChildReservations {
     }
 }
 
-/// The outcome of [`ChildReservations::reserve`].
+/// The outcome of [`ChildJobQuota::reserve`].
 pub(super) enum Reservation {
     /// The report holds room for its children.
-    Reserved(ReportReservation),
+    Reserved(ChildJobReservation),
 
     /// A copy of the report holds a reservation, so the report is stale.
     InFlight,
@@ -260,18 +260,19 @@ pub(super) enum Reservation {
     Wait(RoomWait),
 }
 
-/// The room that a success report's reservation holds for its children in its job's ledger.
+/// The room that a success report's reservation holds for its children in its job's child job
+/// quota.
 ///
 /// Dropping the reservation releases the room.
 #[must_use = "dropping the reservation releases the room for the report's children"]
-pub(super) struct ReportReservation {
-    child_reservations: Option<Arc<ChildReservations>>,
+pub(super) struct ChildJobReservation {
+    child_job_quota: Option<Arc<ChildJobQuota>>,
     task_instance_id: TaskInstanceId,
     reservation_id: ReservationId,
     children_usage: ChildJobUsage,
 }
 
-impl ReportReservation {
+impl ChildJobReservation {
     /// # Returns
     ///
     /// The ID of the task instance whose report holds the reservation.
@@ -286,78 +287,80 @@ impl ReportReservation {
     ///
     /// Returns an error if:
     ///
-    /// * [`InternalError::ChildReservationLost`] if the ledger no longer holds the reservation.
+    /// * [`InternalError::ChildJobReservationLost`] if the quota no longer holds the reservation.
     ///
     /// # Panics
     ///
-    /// Panics if the reservation no longer refers to its ledger.
+    /// Panics if the reservation no longer refers to its quota.
     pub(super) fn commit(mut self) -> Result<(), InternalError> {
-        let child_reservations = self
-            .child_reservations
+        let child_job_quota = self
+            .child_job_quota
             .take()
-            .expect("a reservation should hold its ledger until it is committed or dropped");
-        let mut state = child_reservations.lock();
+            .expect("a reservation should hold its quota until it is committed or dropped");
+        let mut state = child_job_quota.lock();
         if !state.release_reservation(self.task_instance_id, self.reservation_id) {
-            return Err(InternalError::ChildReservationLost(self.task_instance_id));
+            return Err(InternalError::ChildJobReservationLost(
+                self.task_instance_id,
+            ));
         }
         state.committed = state.committed + self.children_usage;
         state.debug_assert_invariant();
-        child_reservations.released.notify_waiters();
+        child_job_quota.released.notify_waiters();
         drop(state);
         Ok(())
     }
 }
 
-impl Drop for ReportReservation {
+impl Drop for ChildJobReservation {
     fn drop(&mut self) {
-        if let Some(child_reservations) = self.child_reservations.take() {
-            child_reservations.release(self.task_instance_id, self.reservation_id);
+        if let Some(child_job_quota) = self.child_job_quota.take() {
+            child_job_quota.release_reservation(self.task_instance_id, self.reservation_id);
         }
     }
 }
 
-/// A wait of a success report for the reports in flight in its job's ledger to end.
+/// A wait of a success report for the reports in flight in its job's child job quota to end.
 #[must_use = "a report that doesn't wait for room should not try to reserve again"]
 pub(super) struct RoomWait {
     notified: Pin<Box<OwnedNotified>>,
 }
 
 impl RoomWait {
-    /// Waits until a report in flight in the ledger ends, by releasing or committing its
+    /// Waits until a report in flight in the quota ends, by releasing or committing its
     /// reservation, after the reservation attempt that returned this wait.
     pub(super) async fn wait(self) {
         self.notified.await;
     }
 }
 
-/// The identity of one reservation in a job's ledger, which no other reservation of the ledger
-/// shares while it is in flight.
+/// The identity of one reservation in a job's child job quota, which no other reservation of the
+/// quota shares while it is in flight.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ReservationId {
     value: u64,
 }
 
-/// A success report in flight in a job's ledger.
+/// A success report in flight in a job's child job quota.
 struct InFlightReport {
     reservation_id: ReservationId,
     children_usage: ChildJobUsage,
 }
 
 #[derive(Default)]
-struct LedgerState {
+struct QuotaState {
     committed: ChildJobUsage,
     in_flight: HashMap<TaskInstanceId, InFlightReport>,
     in_flight_total: ChildJobUsage,
     next_reservation_id: ReservationId,
 }
 
-impl LedgerState {
+impl QuotaState {
     /// Removes the reservation of the report of the task instance `task_instance_id`, if any, from
     /// the reports in flight.
     ///
     /// # Returns
     ///
-    /// Whether the ledger held a reservation of the report.
+    /// Whether the quota held a reservation of the report.
     fn release(&mut self, task_instance_id: TaskInstanceId) -> bool {
         let Some(in_flight_report) = self.in_flight.remove(&task_instance_id) else {
             return false;
@@ -368,11 +371,11 @@ impl LedgerState {
     }
 
     /// Removes the reservation `reservation_id` of the report of the task instance
-    /// `task_instance_id` from the reports in flight, if the ledger still holds it.
+    /// `task_instance_id` from the reports in flight, if the quota still holds it.
     ///
     /// # Returns
     ///
-    /// Whether the ledger held the reservation.
+    /// Whether the quota held the reservation.
     fn release_reservation(
         &mut self,
         task_instance_id: TaskInstanceId,
@@ -541,17 +544,17 @@ mod tests {
     /// # Returns
     ///
     /// The reservation of the report of the task instance `task_instance_id` with children of
-    /// `children_usage` in `ledger`.
+    /// `children_usage` in `quota`.
     ///
     /// # Panics
     ///
     /// Panics if the report doesn't reserve room for its children.
     fn reserved(
-        ledger: &Arc<ChildReservations>,
+        quota: &Arc<ChildJobQuota>,
         task_instance_id: TaskInstanceId,
         children_usage: ChildJobUsage,
-    ) -> ReportReservation {
-        let Reservation::Reserved(reservation) = ledger.reserve(task_instance_id, children_usage)
+    ) -> ChildJobReservation {
+        let Reservation::Reserved(reservation) = quota.reserve(task_instance_id, children_usage)
         else {
             panic!("the report of task instance {task_instance_id} should reserve room");
         };
@@ -561,37 +564,36 @@ mod tests {
     /// # Returns
     ///
     /// The wait of the report of the task instance `task_instance_id` with children of
-    /// `children_usage` in `ledger`.
+    /// `children_usage` in `quota`.
     ///
     /// # Panics
     ///
     /// Panics if the report doesn't wait for room.
     fn waiting(
-        ledger: &Arc<ChildReservations>,
+        quota: &Arc<ChildJobQuota>,
         task_instance_id: TaskInstanceId,
         children_usage: ChildJobUsage,
     ) -> RoomWait {
-        let Reservation::Wait(room_wait) = ledger.reserve(task_instance_id, children_usage) else {
+        let Reservation::Wait(room_wait) = quota.reserve(task_instance_id, children_usage) else {
             panic!("the report of task instance {task_instance_id} should wait for room");
         };
         room_wait
     }
 
     /// Asserts that the report of the task instance `task_instance_id` with children of
-    /// `children_usage` in `ledger` is over the job's limits, which its children would bring to
+    /// `children_usage` in `quota` is over the job's limits, which its children would bring to
     /// `expected`.
     ///
     /// # Panics
     ///
     /// Panics if the assertion fails.
     fn assert_over_limits(
-        ledger: &Arc<ChildReservations>,
+        quota: &Arc<ChildJobQuota>,
         task_instance_id: TaskInstanceId,
         children_usage: ChildJobUsage,
         expected: ChildJobUsage,
     ) {
-        let Reservation::OverLimits(usage) = ledger.reserve(task_instance_id, children_usage)
-        else {
+        let Reservation::OverLimits(usage) = quota.reserve(task_instance_id, children_usage) else {
             panic!("the report of task instance {task_instance_id} should be over the limits");
         };
         assert_eq!(usage, expected);
@@ -606,123 +608,126 @@ mod tests {
 
     #[test]
     fn reports_reserve_up_to_the_job_limits_and_commit_into_them() -> anyhow::Result<()> {
-        let ledger = Arc::new(ChildReservations::default());
-        let first = reserved(&ledger, 1, AT_LIMITS - ONE);
-        let second = reserved(&ledger, 2, ONE);
-        assert_eq!(ledger.usage(), (ChildJobUsage::default(), AT_LIMITS));
+        let quota = Arc::new(ChildJobQuota::default());
+        let first = reserved(&quota, 1, AT_LIMITS - ONE);
+        let second = reserved(&quota, 2, ONE);
+        assert_eq!(quota.usage(), (ChildJobUsage::default(), AT_LIMITS));
 
         first.commit()?;
-        assert_eq!(ledger.usage(), (AT_LIMITS - ONE, ONE));
+        assert_eq!(quota.usage(), (AT_LIMITS - ONE, ONE));
         second.commit()?;
-        assert_eq!(ledger.usage(), (AT_LIMITS, ChildJobUsage::default()));
+        assert_eq!(quota.usage(), (AT_LIMITS, ChildJobUsage::default()));
         Ok(())
     }
 
     #[test]
     fn only_the_children_of_succeeded_tasks_put_a_report_over_the_limits() -> anyhow::Result<()> {
-        let ledger = Arc::new(ChildReservations::default());
-        reserved(&ledger, 1, AT_LIMITS - ONE).commit()?;
+        let quota = Arc::new(ChildJobQuota::default());
+        reserved(&quota, 1, AT_LIMITS - ONE).commit()?;
         for over_limits in [
             ChildJobUsage { count: 2, size: 0 },
             ChildJobUsage { count: 0, size: 2 },
         ] {
-            assert_over_limits(&ledger, 2, over_limits, AT_LIMITS - ONE + over_limits);
+            assert_over_limits(&quota, 2, over_limits, AT_LIMITS - ONE + over_limits);
         }
-        assert_eq!(ledger.usage(), (AT_LIMITS - ONE, ChildJobUsage::default()));
+        assert_eq!(quota.usage(), (AT_LIMITS - ONE, ChildJobUsage::default()));
 
-        let in_flight = reserved(&ledger, 2, ONE);
-        let _room_wait = waiting(&ledger, 3, ONE);
-        assert_over_limits(&ledger, 3, ONE + ONE, AT_LIMITS + ONE);
+        let in_flight = reserved(&quota, 2, ONE);
+        let _room_wait = waiting(&quota, 3, ONE);
+        assert_over_limits(&quota, 3, ONE + ONE, AT_LIMITS + ONE);
         drop(in_flight);
-        assert_eq!(ledger.usage(), (AT_LIMITS - ONE, ChildJobUsage::default()));
+        assert_eq!(quota.usage(), (AT_LIMITS - ONE, ChildJobUsage::default()));
         Ok(())
     }
 
     #[tokio::test]
     async fn a_dropped_reservation_ends_the_wait_and_leaves_its_room() {
-        let ledger = Arc::new(ChildReservations::default());
-        let in_flight = reserved(&ledger, 1, AT_LIMITS);
-        let mut room_wait = waiting(&ledger, 2, ONE);
+        let quota = Arc::new(ChildJobQuota::default());
+        let in_flight = reserved(&quota, 1, AT_LIMITS);
+        let mut room_wait = waiting(&quota, 2, ONE);
         assert!(!has_ended(&mut room_wait).await);
 
         drop(in_flight);
         assert!(has_ended(&mut room_wait).await);
         assert_eq!(
-            ledger.usage(),
+            quota.usage(),
             (ChildJobUsage::default(), ChildJobUsage::default())
         );
-        let _reservation = reserved(&ledger, 2, ONE);
+        let _reservation = reserved(&quota, 2, ONE);
     }
 
     #[tokio::test]
     async fn a_committed_reservation_ends_the_wait_and_keeps_its_room() -> anyhow::Result<()> {
-        let ledger = Arc::new(ChildReservations::default());
-        let in_flight = reserved(&ledger, 1, AT_LIMITS - ONE);
-        let mut room_wait = waiting(&ledger, 2, ONE + ONE);
+        let quota = Arc::new(ChildJobQuota::default());
+        let in_flight = reserved(&quota, 1, AT_LIMITS - ONE);
+        let mut room_wait = waiting(&quota, 2, ONE + ONE);
         in_flight.commit()?;
         assert!(has_ended(&mut room_wait).await);
-        assert_over_limits(&ledger, 2, ONE + ONE, AT_LIMITS + ONE);
+        assert_over_limits(&quota, 2, ONE + ONE, AT_LIMITS + ONE);
 
-        let ledger = Arc::new(ChildReservations::default());
-        let in_flight = reserved(&ledger, 1, ONE);
-        let other_in_flight = reserved(&ledger, 3, ONE);
-        let mut room_wait = waiting(&ledger, 2, AT_LIMITS - ONE);
+        let quota = Arc::new(ChildJobQuota::default());
+        let in_flight = reserved(&quota, 1, ONE);
+        let other_in_flight = reserved(&quota, 3, ONE);
+        let mut room_wait = waiting(&quota, 2, AT_LIMITS - ONE);
         in_flight.commit()?;
         assert!(has_ended(&mut room_wait).await);
-        let mut room_wait = waiting(&ledger, 2, AT_LIMITS - ONE);
+        let mut room_wait = waiting(&quota, 2, AT_LIMITS - ONE);
         drop(other_in_flight);
         assert!(has_ended(&mut room_wait).await);
-        let _reservation = reserved(&ledger, 2, AT_LIMITS - ONE);
-        assert_eq!(ledger.usage(), (ONE, AT_LIMITS - ONE));
+        let _reservation = reserved(&quota, 2, AT_LIMITS - ONE);
+        assert_eq!(quota.usage(), (ONE, AT_LIMITS - ONE));
         Ok(())
     }
 
     #[test]
     fn a_copy_of_a_report_in_flight_is_turned_away() -> anyhow::Result<()> {
-        let ledger = Arc::new(ChildReservations::default());
-        let in_flight = reserved(&ledger, 1, ONE);
+        let quota = Arc::new(ChildJobQuota::default());
+        let in_flight = reserved(&quota, 1, ONE);
         for children_usage in [ChildJobUsage::default(), ONE, AT_LIMITS] {
             assert!(
-                matches!(ledger.reserve(1, children_usage), Reservation::InFlight),
+                matches!(quota.reserve(1, children_usage), Reservation::InFlight),
                 "a copy with children of {children_usage:?} should be turned away"
             );
         }
-        assert_eq!(ledger.usage(), (ChildJobUsage::default(), ONE));
+        assert_eq!(quota.usage(), (ChildJobUsage::default(), ONE));
 
         in_flight.commit()?;
-        let _reservation = reserved(&ledger, 1, ONE);
+        let _reservation = reserved(&quota, 1, ONE);
         Ok(())
     }
 
     #[tokio::test]
-    async fn an_abandoned_reservation_ends_the_wait_and_releases_no_later_reservation()
+    async fn a_released_reservation_ends_the_wait_and_releases_no_later_reservation()
     -> anyhow::Result<()> {
-        let ledger = Arc::new(ChildReservations::default());
-        let abandoned = reserved(&ledger, 1, AT_LIMITS);
-        let mut room_wait = waiting(&ledger, 2, ONE);
+        let quota = Arc::new(ChildJobQuota::default());
+        let released = reserved(&quota, 1, AT_LIMITS);
+        let mut room_wait = waiting(&quota, 2, ONE);
 
-        ledger.abandon(1);
+        quota.release(1);
         assert!(has_ended(&mut room_wait).await);
         assert_eq!(
-            ledger.usage(),
+            quota.usage(),
             (ChildJobUsage::default(), ChildJobUsage::default())
         );
-        let later = reserved(&ledger, 1, ONE);
+        let later = reserved(&quota, 1, ONE);
 
-        let mut room_wait = waiting(&ledger, 3, AT_LIMITS);
-        drop(abandoned);
+        let mut room_wait = waiting(&quota, 3, AT_LIMITS);
+        drop(released);
         assert!(!has_ended(&mut room_wait).await);
-        assert_eq!(ledger.usage(), (ChildJobUsage::default(), ONE));
+        assert_eq!(quota.usage(), (ChildJobUsage::default(), ONE));
         later.commit()?;
-        assert_eq!(ledger.usage(), (ONE, ChildJobUsage::default()));
+        assert_eq!(quota.usage(), (ONE, ChildJobUsage::default()));
 
-        let lost = reserved(&ledger, 2, ONE);
-        ledger.abandon(2);
+        let lost = reserved(&quota, 2, ONE);
+        quota.release(2);
         assert!(
-            matches!(lost.commit(), Err(InternalError::ChildReservationLost(2))),
-            "an abandoned reservation should not commit"
+            matches!(
+                lost.commit(),
+                Err(InternalError::ChildJobReservationLost(2))
+            ),
+            "a released reservation should not commit"
         );
-        assert_eq!(ledger.usage(), (ONE, ChildJobUsage::default()));
+        assert_eq!(quota.usage(), (ONE, ChildJobUsage::default()));
         Ok(())
     }
 }

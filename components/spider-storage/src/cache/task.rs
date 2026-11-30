@@ -17,6 +17,9 @@ use spider_core::types::io::TaskInputsSerializer;
 use spider_core::types::io::TaskOutput;
 use tokio::sync::RwLock;
 
+use crate::cache::child_job_quota::ChildJobQuota;
+use crate::cache::child_job_quota::ChildJobReservation;
+use crate::cache::child_job_quota::Reservation;
 use crate::cache::error::CacheError;
 use crate::cache::error::ChildPreparationError;
 use crate::cache::error::InternalError;
@@ -25,9 +28,6 @@ use crate::cache::io::InputReader;
 use crate::cache::io::OutputReader;
 use crate::cache::io::OutputWriter;
 use crate::cache::io::ValuePayload;
-use crate::cache::reservation::ChildReservations;
-use crate::cache::reservation::ReportReservation;
-use crate::cache::reservation::Reservation;
 use crate::cache::sync::Reader;
 use crate::cache::sync::SharedRw;
 use crate::cache::sync::Writer;
@@ -288,7 +288,7 @@ impl TaskGraph {
             .collect::<Result<_, InternalError>>()?;
 
         let num_tasks = submitted_task_graph.get_num_tasks();
-        let child_reservations = Arc::new(ChildReservations::default());
+        let child_job_quota = Arc::new(ChildJobQuota::default());
         let mut tcb_buffer = HashMap::new();
         for task_index in (0..num_tasks).rev() {
             let task = submitted_task_graph.get_task(task_index).ok_or_else(|| {
@@ -298,7 +298,7 @@ impl TaskGraph {
                 task,
                 &tcb_buffer,
                 &dataflow_dep_buffer,
-                &child_reservations,
+                &child_job_quota,
             )
             .await?;
             tcb_buffer.insert(task.get_index(), tcb);
@@ -496,7 +496,7 @@ impl SharedTaskControlBlock {
         let is_in_pool = tcb.base.instance_pool.contains(instance_id);
         let result = tcb.base.fail_task_instance(instance_id, error_message);
         if is_in_pool {
-            tcb.child_reservations.abandon(instance_id);
+            tcb.child_job_quota.release(instance_id);
         }
         drop(tcb);
         result
@@ -511,7 +511,7 @@ impl SharedTaskControlBlock {
         let mut tcb = self.inner.lock().await;
         let existed = tcb.base.force_remove_task_instance(instance_id);
         if existed {
-            tcb.child_reservations.abandon(instance_id);
+            tcb.child_job_quota.release(instance_id);
         }
         drop(tcb);
         existed
@@ -522,7 +522,7 @@ impl SharedTaskControlBlock {
         let mut tcb_guard = self.inner.lock().await;
         let tcb = &mut *tcb_guard;
         for instance_id in tcb.base.instance_pool.drain() {
-            tcb.child_reservations.abandon(instance_id);
+            tcb.child_job_quota.release(instance_id);
         }
         tcb.base.retry_counter.reset();
         tcb.num_unfinished_parents = tcb.num_parents;
@@ -553,11 +553,12 @@ impl SharedTaskControlBlock {
     }
 
     /// Admits a success report of the task instance `instance_id` with `num_task_outputs` outputs
-    /// and children of `children_usage`, and reserves room for the children in the job's ledger.
+    /// and children of `children_usage`, and reserves room for the children in the job's child job
+    /// quota.
     ///
     /// # Returns
     ///
-    /// Forwards [`ChildReservations::reserve`]'s return values on success.
+    /// Forwards [`ChildJobQuota::reserve`]'s return values on success.
     ///
     /// # Errors
     ///
@@ -580,7 +581,7 @@ impl SharedTaskControlBlock {
                 actual: num_task_outputs,
             });
         }
-        let reservation = tcb.child_reservations.reserve(instance_id, children_usage);
+        let reservation = tcb.child_job_quota.reserve(instance_id, children_usage);
         drop(tcb);
         Ok(reservation)
     }
@@ -610,7 +611,7 @@ impl SharedTaskControlBlock {
     /// * Forwards [`Self::succeed`]'s return values on failure.
     pub(super) async fn succeed_reserved_task_instance<'guard>(
         &self,
-        reservation: ReportReservation,
+        reservation: ChildJobReservation,
         task_outputs: Vec<TaskOutput>,
         prepared_children: Vec<PreparedChild>,
         new_partial_mutation_guard: impl FnOnce() -> PartialMutationGuard<'guard>,
@@ -634,8 +635,8 @@ impl SharedTaskControlBlock {
     /// Private factory function for creating a new task control block from a task definition.
     ///
     /// The upper-level caller needs to maintain the TCB buffer, the dataflow deps buffer and the
-    /// job's ledger of child reservations to provide task-graph-level information for the TCB
-    /// construction. This method requires:
+    /// job's child job quota to provide task-graph-level information for the TCB construction. This
+    /// method requires:
     ///
     /// * All child TCBs of the task must be already created and stored in the TCB buffer, indexed
     ///   by their task indices.
@@ -658,7 +659,7 @@ impl SharedTaskControlBlock {
         task: &Task,
         tcb_buffer: &HashMap<TaskIndex, Self>,
         dataflow_dep_buffer: &[SharedRw<ValuePayload>],
-        child_reservations: &Arc<ChildReservations>,
+        child_job_quota: &Arc<ChildJobQuota>,
     ) -> Result<Self, InternalError> {
         let index = task.get_index();
         let num_parents = task.get_parent_indices().len();
@@ -737,7 +738,7 @@ impl SharedTaskControlBlock {
             inputs: input_readers,
             outputs: output_writers,
             prepared_children: Vec::new(),
-            child_reservations: Arc::clone(child_reservations),
+            child_job_quota: Arc::clone(child_job_quota),
         };
 
         Ok(Self {
@@ -771,7 +772,7 @@ impl SharedTaskControlBlock {
     ///   * Attempting to update a child task after parent completion, but the child task is already
     ///     in a terminal state.
     /// * Forwards [`TaskControlBlockBase::succeed_task_instance`]'s return values on failure.
-    /// * Forwards [`ReportReservation::commit`]'s return values on failure.
+    /// * Forwards [`ChildJobReservation::commit`]'s return values on failure.
     /// * Forwards [`TaskControlBlock::write_outputs`]'s return values on failure.
     /// * Forwards [`TestHooks::hit`]'s return values on failure.
     async fn succeed<'guard>(
@@ -793,7 +794,7 @@ impl SharedTaskControlBlock {
         let is_in_pool = tcb.base.instance_pool.contains(instance_id);
         if let Err(error) = tcb.base.succeed_task_instance(instance_id) {
             if is_in_pool {
-                tcb.child_reservations.abandon(instance_id);
+                tcb.child_job_quota.release(instance_id);
             }
             return Err(error);
         }
@@ -810,7 +811,7 @@ impl SharedTaskControlBlock {
             reservation.commit()?;
             tcb.prepared_children = prepared_children;
         } else {
-            tcb.child_reservations.abandon(instance_id);
+            tcb.child_job_quota.release(instance_id);
         }
         tcb.write_outputs(task_outputs).await?;
         hooks
@@ -869,8 +870,8 @@ impl SharedTaskControlBlock {
     ///
     /// * The usage of the children of the job's succeeded tasks.
     /// * The usage of the children of the job's reports in flight.
-    pub(super) async fn child_reservations_usage(&self) -> (ChildJobUsage, ChildJobUsage) {
-        self.inner.lock().await.child_reservations.usage()
+    pub(super) async fn child_job_quota_usage(&self) -> (ChildJobUsage, ChildJobUsage) {
+        self.inner.lock().await.child_job_quota.usage()
     }
 }
 
@@ -1312,7 +1313,7 @@ struct TaskControlBlock {
     inputs: Vec<InputReader>,
     outputs: Vec<OutputWriter>,
     prepared_children: Vec<PreparedChild>,
-    child_reservations: Arc<ChildReservations>,
+    child_job_quota: Arc<ChildJobQuota>,
 }
 
 impl TaskControlBlock {
@@ -1366,9 +1367,9 @@ impl TaskControlBlock {
     }
 }
 
-/// The children that a success report prepared, and their reservation in the job's ledger.
+/// The children that a success report prepared, and their reservation in the job's child job quota.
 struct ReservedChildren {
-    reservation: ReportReservation,
+    reservation: ChildJobReservation,
     prepared_children: Vec<PreparedChild>,
 }
 
@@ -1431,7 +1432,7 @@ mod tests {
 
     /// Marks the task instance `id` of `tcb` as succeeded with `task_outputs` and
     /// `prepared_children`, with no hook armed. A report with children first reserves room for them
-    /// in the job's ledger.
+    /// in the job's child job quota.
     ///
     /// # Returns
     ///
@@ -2499,7 +2500,7 @@ mod tests {
                 panic!("the report should reserve room for its children");
             };
             assert_eq!(
-                tcb.child_reservations_usage().await,
+                tcb.child_job_quota_usage().await,
                 (ChildJobUsage::default(), ONE)
             );
 
@@ -2510,7 +2511,7 @@ mod tests {
                 assert!(tcb.force_remove_task_instance(instance_id).await);
             }
             assert_eq!(
-                tcb.child_reservations_usage().await,
+                tcb.child_job_quota_usage().await,
                 (ChildJobUsage::default(), ChildJobUsage::default()),
                 "the instance's {} should release its report's room",
                 if is_failure { "failure" } else { "removal" }
@@ -2536,7 +2537,7 @@ mod tests {
             "a report without children on a cancelled task gave {result:?}"
         );
         assert_eq!(
-            tcb.child_reservations_usage().await,
+            tcb.child_job_quota_usage().await,
             (ChildJobUsage::default(), ChildJobUsage::default()),
             "the instance's rejected success should release its report's room"
         );

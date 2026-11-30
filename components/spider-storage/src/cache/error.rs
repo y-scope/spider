@@ -117,8 +117,8 @@ pub enum InternalError {
         size: u64,
     },
 
-    #[error("the child reservation of task instance {0:?} was lost before its commit")]
-    ChildReservationLost(TaskInstanceId),
+    #[error("the child job reservation of task instance {0:?} was lost before its commit")]
+    ChildJobReservationLost(TaskInstanceId),
 
     #[error("task index out of bound")]
     TaskIndexOutOfBound,
