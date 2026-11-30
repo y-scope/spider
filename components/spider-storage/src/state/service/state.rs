@@ -456,10 +456,16 @@ impl<
 
     /// Marks a task instance as succeeded, with the child jobs that its report creates.
     ///
-    /// A report that breaks a limit of [`crate::limits`], whose children fail to decode or build,
-    /// or whose number of outputs doesn't match its task's fails the task instance instead (see
-    /// [`Self::fail_task_instance`]). A report with children may wait for the job's other reports
-    /// in flight (see [`SharedJobControlBlock::succeed_task_instance`]).
+    /// A report with children may wait for the job's other reports in flight (see
+    /// [`SharedJobControlBlock::succeed_task_instance`]).
+    ///
+    /// A report may be rejected instead:
+    ///
+    /// * A report is rejected if it breaks a limit of [`crate::limits`], if a child fails to decode
+    ///   or build, or if its number of outputs doesn't match its task's.
+    /// * A rejected report fails its task instance (see [`Self::fail_task_instance`]).
+    /// * The call still succeeds, with the job state after the failure, so the caller isn't told
+    ///   that the report was rejected.
     ///
     /// # Returns
     ///
