@@ -77,7 +77,10 @@ type TestServiceStateWithInboundQueue =
 ///
 /// # Returns
 ///
-/// A tuple of the service state and the inbound queue sender handle on success.
+/// A tuple containing:
+///
+/// * The service state.
+/// * The inbound queue sender handle.
 fn create_test_service_with_inbound_queue(
     db: MockDbConnector,
 ) -> (TestServiceStateWithInboundQueue, InboundQueueSenderHandle) {

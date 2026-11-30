@@ -243,7 +243,7 @@ impl InboundQueueReceiverHandle {
 ///
 /// # Returns
 ///
-/// A pair, containing:
+/// A tuple containing:
 ///
 /// * The sender handle of the inbound queue.
 /// * The receiver handle of the inbound queue.

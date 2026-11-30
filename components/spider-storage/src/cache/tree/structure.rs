@@ -83,17 +83,6 @@ impl TreeStructure {
         self.nodes.get(&job_id)
     }
 
-    /// # Returns
-    ///
-    /// The IDs of the tree's jobs, in ascending order.
-    #[cfg(any(test, debug_assertions))]
-    #[must_use]
-    pub fn sorted_job_ids(&self) -> Vec<JobId> {
-        let mut job_ids: Vec<JobId> = self.nodes.keys().copied().collect();
-        job_ids.sort_unstable_by_key(JobId::get);
-        job_ids
-    }
-
     /// Inserts `children`, the registered children of the tree's job `parent_id`, into the tree,
     /// and sets the parent's number of active children to the number of `children`.
     ///
@@ -155,15 +144,15 @@ impl TreeStructure {
     /// * [`Violation::ChildIdNotAboveParent`] if a job's ID is not above its parent's.
     /// * [`Violation::BlockingJobWithoutActiveChild`] if a job blocks on its children without an
     ///   active child.
+    /// * [`Violation::AbortableJobOfInactiveRoot`] if the root is [`JobState::CleanupReady`] or
+    ///   terminal and a job is abortable (see [`TreeNode::is_abortable`]).
     #[cfg(any(test, debug_assertions))]
     pub fn check_invariants(&self) -> Result<(), Violation> {
-        let mut nodes: Vec<(JobId, &TreeNode)> = self
+        let is_root_inactive = self
             .nodes
-            .iter()
-            .map(|(job_id, node)| (*job_id, node))
-            .collect();
-        nodes.sort_unstable_by_key(|(job_id, _)| job_id.get());
-        for (job_id, node) in nodes {
+            .get(&self.root_id)
+            .is_none_or(|root| root.state == JobState::CleanupReady);
+        for (job_id, node) in self.nodes() {
             if node.state.is_terminal() {
                 return Err(Violation::TerminalJobInTree {
                     job_id,
@@ -183,6 +172,9 @@ impl TreeStructure {
             }
             if node.state == JobState::BlockingOnChildren && node.num_active_children == 0 {
                 return Err(Violation::BlockingJobWithoutActiveChild(job_id));
+            }
+            if is_root_inactive && node.is_abortable() {
+                return Err(Violation::AbortableJobOfInactiveRoot(job_id));
             }
         }
         Ok(())
@@ -214,6 +206,19 @@ impl TreeStructure {
     pub fn is_quiescent(&self) -> bool {
         self.nodes.is_empty()
     }
+
+    /// # Returns
+    ///
+    /// An iterator over the tree's jobs and their nodes, in ascending ID order.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = (JobId, &TreeNode)> {
+        let mut nodes: Vec<(JobId, &TreeNode)> = self
+            .nodes
+            .iter()
+            .map(|(job_id, node)| (*job_id, node))
+            .collect();
+        nodes.sort_unstable_by_key(|(job_id, _)| job_id.get());
+        nodes.into_iter()
+    }
 }
 
 /// A non-terminal job of a tree, as the planner sees it.
@@ -241,7 +246,23 @@ impl TreeNode {
 
     /// # Returns
     ///
-    /// The state that a cancel moves the job to: [`JobState::Cancelled`] if the job is
+    /// Whether an abort of the tree deactivates the job in its walk over the jobs that it has not
+    /// already planned to change (see `EventPlan::deactivate_rest`): whether it is
+    /// [`JobState::Running`], [`JobState::BlockingOnChildren`] or [`JobState::CommitReady`].
+    pub(super) const fn is_abortable(&self) -> bool {
+        match self.state {
+            JobState::Running | JobState::BlockingOnChildren | JobState::CommitReady => true,
+            JobState::Ready
+            | JobState::CleanupReady
+            | JobState::Succeeded
+            | JobState::Failed
+            | JobState::Cancelled => false,
+        }
+    }
+
+    /// # Returns
+    ///
+    /// The state that an abort moves the job to: [`JobState::Cancelled`] if the job is
     /// [`JobState::Ready`] or has no cleanup task, otherwise [`JobState::CleanupReady`]. A
     /// [`JobState::Ready`] job never moves to [`JobState::CleanupReady`]: none of its tasks ran,
     /// and the edge is not a valid job state transition.
@@ -281,6 +302,10 @@ pub enum Violation {
     /// A job blocks on its children and counts no active child.
     #[error("I2: the job {0:?} blocks on its children without an active child")]
     BlockingJobWithoutActiveChild(JobId),
+
+    /// A job is abortable while the root is [`JobState::CleanupReady`] or terminal.
+    #[error("I4: the job {0:?} is abortable while its root is cleanup-ready or terminal")]
+    AbortableJobOfInactiveRoot(JobId),
 }
 
 #[cfg(test)]
@@ -313,7 +338,7 @@ mod tests {
     use crate::limits::MAX_CHILDREN_PER_JOB;
     use crate::limits::MAX_ERROR_MESSAGE_CHARS;
     use crate::limits::MAX_EVENTS_PER_ROUND;
-    use crate::limits::MAX_JOB_CHILDREN_SIZE;
+    use crate::limits::MAX_PROPAGATED_MESSAGE_CHARS;
     use crate::limits::MAX_ROUND_PAYLOAD;
     use crate::state::test_utils::create_test_prepared_child;
     use crate::state::test_utils::create_test_prepared_children;
@@ -431,7 +456,7 @@ mod tests {
     ///
     /// # Returns
     ///
-    /// A pair, containing:
+    /// A tuple containing:
     ///
     /// * The round's plan, without its outcomes.
     /// * The outcome of the event.
@@ -592,40 +617,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_child_set_over_the_job_limits_fails_its_job() {
+    async fn a_child_set_over_the_job_limits_is_an_internal_error() {
         let mut children = Vec::with_capacity(MAX_CHILDREN_PER_JOB + 1);
         for _ in 0..=MAX_CHILDREN_PER_JOB {
             children.push(create_test_prepared_child(0).await);
         }
         let usage = ChildJobUsage::of(&children);
-        let plan = plan_root_events(
+        let result = TreeStructure::new_root(
+            ROOT_ID,
             TreeNode {
                 state: JobState::Running,
                 ..PLAIN_NODE
             },
-            [registration(children)],
-        );
+        )
+        .plan_events(&[root_event(registration(children))]);
         assert!(
             matches!(
-                plan.outcomes.as_slice(),
-                [RoundOutcome::Planned {
-                    outcome: TreeEventOutcome::Applied(JobState::Failed),
-                    has_child_registration: false,
-                }]
+                result,
+                Err(InternalError::ChildrenOverJobLimits { job_id, count, size })
+                    if job_id == ROOT_ID && count == usage.count && size == usage.size
             ),
-            "a child set over the job limits gave {:?}",
-            plan.outcomes
-        );
-        assert_eq!(
-            plan.updates,
-            [JobStateUpdate {
-                error_message: Some(format!(
-                    "child jobs ({} of {} bytes) exceed the limits of {MAX_CHILDREN_PER_JOB} \
-                     child jobs and {MAX_JOB_CHILDREN_SIZE} bytes per job",
-                    usage.count, usage.size
-                )),
-                ..JobStateUpdate::new(ROOT_ID, JobState::Running, JobState::Failed)
-            }]
+            "a child set over the job limits gave {result:?}"
         );
     }
 
@@ -677,8 +689,7 @@ mod tests {
         let round_payload =
             usize::try_from(MAX_ROUND_PAYLOAD).expect("the round payload should fit a usize");
         let events = vec![
-            root_event(TreeEventKind::CancelRoot),
-            event(2, failure(Lane::Regular, "boom")),
+            event(2, TreeEventKind::CommitDone),
             event(3, registration(first_children)),
             event(
                 4,
@@ -698,11 +709,7 @@ mod tests {
                 plan.outcomes.as_slice(),
                 [
                     RoundOutcome::Planned {
-                        outcome: TreeEventOutcome::Applied(JobState::CleanupReady),
-                        has_child_registration: false,
-                    },
-                    RoundOutcome::Planned {
-                        outcome: TreeEventOutcome::Applied(JobState::Failed),
+                        outcome: TreeEventOutcome::Stale(StaleStateError::JobNoLongerCommitReady),
                         has_child_registration: false,
                     },
                     RoundOutcome::Planned {
@@ -729,8 +736,6 @@ mod tests {
                 .map(|update| (update.job_id.get(), update.to))
                 .collect::<Vec<_>>(),
             [
-                (ROOT_ID.get(), JobState::CleanupReady),
-                (2, JobState::Failed),
                 (3, JobState::BlockingOnChildren),
                 (5, JobState::BlockingOnChildren),
                 (6, JobState::Succeeded),
@@ -739,25 +744,31 @@ mod tests {
 
         let children = create_test_prepared_children(1).await;
         let events = vec![
-            event(2, failure(Lane::Regular, "boom")),
             event(2, registration(create_test_prepared_children(1).await)),
             event(3, registration(children)),
         ];
-        let plan = tree_with_children(2..=3)
-            .plan_events(&events)
-            .expect("the round should change each job at most once");
+        let plan = tree(
+            BLOCKING_ROOT,
+            [
+                (
+                    2,
+                    TreeNode {
+                        state: JobState::CommitReady,
+                        has_commit: true,
+                        ..CHILD_NODE
+                    },
+                ),
+                (3, CHILD_NODE),
+            ],
+        )
+        .plan_events(&events)
+        .expect("the round should change each job at most once");
         assert!(
             matches!(
                 plan.outcomes.as_slice(),
                 [
                     RoundOutcome::Planned {
-                        outcome: TreeEventOutcome::Applied(JobState::Failed),
-                        has_child_registration: false,
-                    },
-                    RoundOutcome::Planned {
-                        outcome: TreeEventOutcome::Stale(StaleStateError::JobAlreadyTerminated(
-                            JobState::Failed
-                        )),
+                        outcome: TreeEventOutcome::Stale(StaleStateError::JobNoLongerRunning),
                         has_child_registration: false,
                     },
                     RoundOutcome::Planned {
@@ -893,6 +904,600 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_cancel_moves_every_abortable_job_of_the_tree_to_its_abort_target() -> anyhow::Result<()> {
+        let structure = tree(
+            TreeNode {
+                has_cleanup: true,
+                ..BLOCKING_ROOT
+            },
+            [
+                (
+                    2,
+                    TreeNode {
+                        state: JobState::BlockingOnChildren,
+                        has_cleanup: true,
+                        ..CHILD_NODE
+                    },
+                ),
+                (
+                    3,
+                    TreeNode {
+                        state: JobState::CommitReady,
+                        has_commit: true,
+                        has_cleanup: true,
+                        ..CHILD_NODE
+                    },
+                ),
+                (
+                    4,
+                    TreeNode {
+                        has_cleanup: true,
+                        ..GRANDCHILD
+                    },
+                ),
+                (5, GRANDCHILD),
+            ],
+        );
+        let plan = structure.plan_events(&[root_event(TreeEventKind::CancelRoot)])?;
+        assert!(
+            matches!(
+                plan.outcomes.as_slice(),
+                [RoundOutcome::Planned {
+                    outcome: TreeEventOutcome::Applied(JobState::CleanupReady),
+                    has_child_registration: false,
+                }]
+            ),
+            "a cancel of a tree gave {:?}",
+            plan.outcomes
+        );
+        assert_eq!(
+            plan.updates,
+            [
+                JobStateUpdate::new(
+                    ROOT_ID,
+                    JobState::BlockingOnChildren,
+                    JobState::CleanupReady
+                ),
+                JobStateUpdate::new(
+                    JobId::from(2),
+                    JobState::BlockingOnChildren,
+                    JobState::CleanupReady
+                ),
+                JobStateUpdate::new(
+                    JobId::from(3),
+                    JobState::CommitReady,
+                    JobState::CleanupReady
+                ),
+                JobStateUpdate::new(JobId::from(4), JobState::Running, JobState::CleanupReady),
+                JobStateUpdate::new(JobId::from(5), JobState::Running, JobState::Cancelled),
+            ]
+        );
+        assert_eq!(
+            plan.publications,
+            [
+                Publication::Cleanup(ROOT_ID),
+                Publication::Cleanup(JobId::from(2)),
+                Publication::Cleanup(JobId::from(3)),
+                Publication::Cleanup(JobId::from(4)),
+            ]
+        );
+        assert_eq!(plan.num_active_children, HashMap::new());
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancel_aborts_a_commit_ready_non_root_job_whose_later_commit_is_stale()
+    -> anyhow::Result<()> {
+        let structure = tree(
+            BLOCKING_ROOT,
+            [
+                (
+                    2,
+                    TreeNode {
+                        state: JobState::CommitReady,
+                        has_commit: true,
+                        has_cleanup: true,
+                        ..CHILD_NODE
+                    },
+                ),
+                (3, CHILD_NODE),
+            ],
+        );
+        let plan = structure.plan_events(&[
+            root_event(TreeEventKind::CancelRoot),
+            event(2, TreeEventKind::CommitDone),
+        ])?;
+        assert!(
+            matches!(
+                plan.outcomes.as_slice(),
+                [
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Applied(JobState::Cancelled),
+                        ..
+                    },
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Stale(StaleStateError::JobNoLongerCommitReady),
+                        ..
+                    },
+                ]
+            ),
+            "a cancel and a commit of an aborted job gave {:?}",
+            plan.outcomes
+        );
+        assert_eq!(
+            plan.updates,
+            [
+                JobStateUpdate::new(ROOT_ID, JobState::BlockingOnChildren, JobState::Cancelled),
+                JobStateUpdate::new(
+                    JobId::from(2),
+                    JobState::CommitReady,
+                    JobState::CleanupReady
+                ),
+                JobStateUpdate::new(JobId::from(3), JobState::Running, JobState::Cancelled),
+            ]
+        );
+        assert_eq!(plan.num_active_children, HashMap::new());
+        assert_eq!(plan.publications, [Publication::Cleanup(JobId::from(2))]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancel_of_a_job_other_than_the_root_is_an_internal_error() {
+        let cleanup_ready_child_tree = tree(
+            BLOCKING_ROOT,
+            [(
+                2,
+                TreeNode {
+                    state: JobState::CleanupReady,
+                    has_cleanup: true,
+                    ..CHILD_NODE
+                },
+            )],
+        );
+        for (description, structure, events) in [
+            (
+                "a running child",
+                tree_with_children([2]),
+                vec![event(2, TreeEventKind::CancelRoot)],
+            ),
+            (
+                "a cleanup-ready child",
+                cleanup_ready_child_tree,
+                vec![event(2, TreeEventKind::CancelRoot)],
+            ),
+            (
+                "a child that an earlier event of the round fails",
+                tree_with_children([2]),
+                vec![
+                    event(2, failure(Lane::Regular, "boom")),
+                    event(2, TreeEventKind::CancelRoot),
+                ],
+            ),
+        ] {
+            let result = structure.plan_events(&events);
+            assert!(
+                matches!(
+                    result,
+                    Err(InternalError::NonRootCancelled(job_id)) if job_id == JobId::from(2)
+                ),
+                "a cancel of {description} gave {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_under_a_blocking_parent_fails_every_ancestor_and_aborts_the_rest_of_the_tree()
+    -> anyhow::Result<()> {
+        const CHILD_WITH_CLEANUP: TreeNode = TreeNode {
+            has_cleanup: true,
+            ..CHILD_NODE
+        };
+        let structure = tree(
+            TreeNode {
+                has_cleanup: true,
+                ..BLOCKING_ROOT
+            },
+            [
+                (
+                    2,
+                    TreeNode {
+                        state: JobState::BlockingOnChildren,
+                        ..CHILD_WITH_CLEANUP
+                    },
+                ),
+                (
+                    3,
+                    TreeNode {
+                        state: JobState::CommitReady,
+                        has_commit: true,
+                        ..CHILD_WITH_CLEANUP
+                    },
+                ),
+                (4, CHILD_NODE),
+                (
+                    5,
+                    TreeNode {
+                        parent: Some(JobId::from(2)),
+                        ..CHILD_WITH_CLEANUP
+                    },
+                ),
+                (
+                    6,
+                    TreeNode {
+                        parent: Some(JobId::from(2)),
+                        ..CHILD_WITH_CLEANUP
+                    },
+                ),
+            ],
+        );
+        let plan = structure.plan_events(&[
+            event(6, failure(Lane::Regular, "boom")),
+            event(3, TreeEventKind::CommitDone),
+        ])?;
+        assert!(
+            matches!(
+                plan.outcomes.as_slice(),
+                [
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Applied(JobState::Failed),
+                        has_child_registration: false,
+                    },
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Stale(StaleStateError::JobNoLongerCommitReady),
+                        has_child_registration: false,
+                    },
+                ]
+            ),
+            "a failure of a grandchild and a commit of an aborted job gave {:?}",
+            plan.outcomes
+        );
+        let propagated_failure = |job_id: JobId| JobStateUpdate {
+            error_message: Some("descendant job 6 failed: boom".to_owned()),
+            ..JobStateUpdate::new(job_id, JobState::BlockingOnChildren, JobState::Failed)
+        };
+        assert_eq!(
+            plan.updates,
+            [
+                JobStateUpdate {
+                    error_message: Some("boom".to_owned()),
+                    ..JobStateUpdate::new(JobId::from(6), JobState::Running, JobState::Failed)
+                },
+                propagated_failure(JobId::from(2)),
+                propagated_failure(ROOT_ID),
+                JobStateUpdate::new(
+                    JobId::from(3),
+                    JobState::CommitReady,
+                    JobState::CleanupReady
+                ),
+                JobStateUpdate::new(JobId::from(4), JobState::Running, JobState::Cancelled),
+                JobStateUpdate::new(JobId::from(5), JobState::Running, JobState::CleanupReady),
+            ]
+        );
+        assert_eq!(
+            plan.publications,
+            [
+                Publication::Cleanup(JobId::from(3)),
+                Publication::Cleanup(JobId::from(5)),
+            ]
+        );
+        assert_eq!(plan.num_active_children, HashMap::new());
+        Ok(())
+    }
+
+    #[test]
+    fn a_commit_failure_under_a_blocking_parent_fails_its_ancestors() -> anyhow::Result<()> {
+        let plan = tree(
+            BLOCKING_ROOT,
+            [(
+                2,
+                TreeNode {
+                    state: JobState::CommitReady,
+                    has_commit: true,
+                    ..CHILD_NODE
+                },
+            )],
+        )
+        .plan_events(&[event(2, failure(Lane::Commit, "boom"))])?;
+        assert_eq!(
+            plan.updates,
+            [
+                JobStateUpdate {
+                    error_message: Some("boom".to_owned()),
+                    ..JobStateUpdate::new(JobId::from(2), JobState::CommitReady, JobState::Failed)
+                },
+                JobStateUpdate {
+                    error_message: Some("descendant job 2 failed: boom".to_owned()),
+                    ..JobStateUpdate::new(ROOT_ID, JobState::BlockingOnChildren, JobState::Failed)
+                },
+            ]
+        );
+        assert_eq!(plan.publications, []);
+        Ok(())
+    }
+
+    #[test]
+    fn a_propagated_failure_message_is_cut_to_the_maximum_number_of_characters()
+    -> anyhow::Result<()> {
+        const PREFIX: &str = "descendant job 2 failed: ";
+        let max_cause_chars = MAX_PROPAGATED_MESSAGE_CHARS - PREFIX.len();
+        let expected_propagated_message = format!("{PREFIX}{}", "é".repeat(max_cause_chars));
+        for message_chars in [
+            MAX_PROPAGATED_MESSAGE_CHARS + 1,
+            max_cause_chars + 1,
+            max_cause_chars,
+        ] {
+            let message = "é".repeat(message_chars);
+            let plan = tree_with_children([2])
+                .plan_events(&[event(2, failure(Lane::Regular, &message))])?;
+            let messages: Vec<Option<&str>> = plan
+                .updates
+                .iter()
+                .map(|update| update.error_message.as_deref())
+                .collect();
+            assert_eq!(
+                messages,
+                [
+                    Some(message.as_str()),
+                    Some(expected_propagated_message.as_str())
+                ],
+                "a message of {message_chars} characters"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_cleanup_failure_fails_only_its_job() -> anyhow::Result<()> {
+        const CHILD_WITH_CLEANUP: TreeNode = TreeNode {
+            has_cleanup: true,
+            ..CHILD_NODE
+        };
+        let mut structure = tree(
+            TreeNode {
+                has_cleanup: true,
+                ..BLOCKING_ROOT
+            },
+            [(2, CHILD_WITH_CLEANUP), (3, CHILD_WITH_CLEANUP)],
+        );
+        let cancel_plan = structure.plan_events(&[root_event(TreeEventKind::CancelRoot)])?;
+        for update in cancel_plan.updates {
+            structure.apply_state(update.job_id, update.to);
+        }
+        structure.check_invariants()?;
+        assert_eq!(
+            structure
+                .nodes()
+                .map(|(job_id, node)| (job_id, node.state))
+                .collect::<Vec<_>>(),
+            [
+                (ROOT_ID, JobState::CleanupReady),
+                (JobId::from(2), JobState::CleanupReady),
+                (JobId::from(3), JobState::CleanupReady),
+            ]
+        );
+        let plan = structure.plan_events(&[event(2, failure(Lane::Cleanup, "boom"))])?;
+        assert_eq!(
+            plan.updates,
+            [JobStateUpdate {
+                error_message: Some("boom".to_owned()),
+                ..JobStateUpdate::new(JobId::from(2), JobState::CleanupReady, JobState::Failed)
+            }]
+        );
+        assert_eq!(plan.publications, []);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_under_a_deactivated_parent_fails_only_its_job() -> anyhow::Result<()> {
+        const COMMIT_READY_CHILD: TreeNode = TreeNode {
+            state: JobState::CommitReady,
+            has_commit: true,
+            ..CHILD_NODE
+        };
+        let mut cancelled_root_tree = tree(BLOCKING_ROOT, [(2, COMMIT_READY_CHILD)]);
+        cancelled_root_tree.apply_state(ROOT_ID, JobState::Cancelled);
+        for (description, structure) in [
+            (
+                "a cleanup-ready parent",
+                tree(
+                    TreeNode {
+                        state: JobState::CleanupReady,
+                        has_cleanup: true,
+                        ..PLAIN_NODE
+                    },
+                    [(2, COMMIT_READY_CHILD)],
+                ),
+            ),
+            ("a cancelled parent", cancelled_root_tree),
+        ] {
+            let plan = structure.plan_events(&[event(2, failure(Lane::Commit, "boom"))])?;
+            assert_eq!(
+                plan.updates,
+                [JobStateUpdate {
+                    error_message: Some("boom".to_owned()),
+                    ..JobStateUpdate::new(JobId::from(2), JobState::CommitReady, JobState::Failed)
+                }],
+                "{description}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn two_failures_in_one_round_fail_the_tree_once() -> anyhow::Result<()> {
+        let plan = tree_with_children([2, 3]).plan_events(&[
+            event(2, failure(Lane::Regular, "first")),
+            event(3, failure(Lane::Regular, "second")),
+        ])?;
+        assert!(
+            matches!(
+                plan.outcomes.as_slice(),
+                [
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Applied(JobState::Failed),
+                        ..
+                    },
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Stale(StaleStateError::JobAlreadyTerminated(
+                            JobState::Cancelled
+                        )),
+                        ..
+                    },
+                ]
+            ),
+            "two failures in one round gave {:?}",
+            plan.outcomes
+        );
+        assert_eq!(
+            plan.updates
+                .iter()
+                .map(|update| (update.job_id.get(), update.to))
+                .collect::<Vec<_>>(),
+            [
+                (2, JobState::Failed),
+                (ROOT_ID.get(), JobState::Failed),
+                (3, JobState::Cancelled),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_after_a_siblings_success_in_one_round_fails_the_tree_without_a_conflict()
+    -> anyhow::Result<()> {
+        let plan = tree_with_children([2, 3]).plan_events(&[
+            event(2, registration(Vec::new())),
+            event(3, failure(Lane::Regular, "boom")),
+        ])?;
+        assert_eq!(
+            plan.updates
+                .iter()
+                .map(|update| (update.job_id.get(), update.to))
+                .collect::<Vec<_>>(),
+            [
+                (2, JobState::Succeeded),
+                (3, JobState::Failed),
+                (ROOT_ID.get(), JobState::Failed),
+            ]
+        );
+        assert_eq!(plan.num_active_children, HashMap::from([(ROOT_ID, 1)]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_cancel_and_a_failure_in_one_round_apply_whichever_is_planned_first() -> anyhow::Result<()>
+    {
+        let plan = tree_with_children([2, 3]).plan_events(&[
+            root_event(TreeEventKind::CancelRoot),
+            event(2, failure(Lane::Regular, "boom")),
+        ])?;
+        assert!(
+            matches!(
+                plan.outcomes.as_slice(),
+                [
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Applied(JobState::CleanupReady),
+                        ..
+                    },
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Stale(StaleStateError::JobAlreadyTerminated(
+                            JobState::Cancelled
+                        )),
+                        ..
+                    },
+                ]
+            ),
+            "a cancel before a failure gave {:?}",
+            plan.outcomes
+        );
+        assert_eq!(
+            plan.updates
+                .iter()
+                .map(|update| (update.job_id.get(), update.to))
+                .collect::<Vec<_>>(),
+            [
+                (ROOT_ID.get(), JobState::CleanupReady),
+                (2, JobState::Cancelled),
+                (3, JobState::Cancelled),
+            ]
+        );
+
+        let plan = tree_with_children([2, 3]).plan_events(&[
+            event(2, failure(Lane::Regular, "boom")),
+            root_event(TreeEventKind::CancelRoot),
+        ])?;
+        assert!(
+            matches!(
+                plan.outcomes.as_slice(),
+                [
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Applied(JobState::Failed),
+                        ..
+                    },
+                    RoundOutcome::Planned {
+                        outcome: TreeEventOutcome::Stale(StaleStateError::JobAlreadyTerminated(
+                            JobState::Failed
+                        )),
+                        ..
+                    },
+                ]
+            ),
+            "a failure before a cancel gave {:?}",
+            plan.outcomes
+        );
+        assert_eq!(
+            plan.updates
+                .iter()
+                .map(|update| (update.job_id.get(), update.to))
+                .collect::<Vec<_>>(),
+            [
+                (2, JobState::Failed),
+                (ROOT_ID.get(), JobState::Failed),
+                (3, JobState::Cancelled),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_under_an_ancestor_that_breaks_the_tree_invariants_is_an_internal_error() {
+        const BLOCKING_CHILD: TreeNode = TreeNode {
+            state: JobState::BlockingOnChildren,
+            ..CHILD_NODE
+        };
+        let running_root_tree = tree(
+            TreeNode {
+                state: JobState::Running,
+                ..PLAIN_NODE
+            },
+            [(2, BLOCKING_CHILD), (3, GRANDCHILD)],
+        );
+        let result = running_root_tree.plan_events(&[event(3, failure(Lane::Regular, "boom"))]);
+        assert!(
+            matches!(
+                result,
+                Err(InternalError::UnexpectedParentState {
+                    job_id,
+                    parent_id,
+                    state: JobState::Running,
+                }) if job_id == JobId::from(2) && parent_id == ROOT_ID
+            ),
+            "a failure under a blocking parent of a running root gave {result:?}"
+        );
+
+        let mut missing_root_tree = tree(BLOCKING_ROOT, [(2, BLOCKING_CHILD), (3, GRANDCHILD)]);
+        missing_root_tree.apply_state(ROOT_ID, JobState::Failed);
+        let result = missing_root_tree.plan_events(&[event(3, failure(Lane::Regular, "boom"))]);
+        assert!(
+            matches!(
+                result,
+                Err(InternalError::JobNotFound(job_id)) if job_id == ROOT_ID
+            ),
+            "a failure under a blocking parent of a root missing from the tree gave {result:?}"
+        );
     }
 
     #[test]
@@ -1365,7 +1970,10 @@ mod tests {
             );
         }
         assert_eq!(
-            structure.sorted_job_ids(),
+            structure
+                .nodes()
+                .map(|(job_id, _)| job_id)
+                .collect::<Vec<_>>(),
             [ROOT_ID, JobId::from(2), JobId::from(3)]
         );
         assert_eq!(
@@ -1451,6 +2059,72 @@ mod tests {
                 "a root blocking without a child",
                 TreeStructure::new_root(ROOT_ID, BLOCKING_ROOT),
                 Err(Violation::BlockingJobWithoutActiveChild(ROOT_ID)),
+            ),
+        ] {
+            assert_eq!(structure.check_invariants(), expected, "{description}");
+        }
+    }
+
+    #[test]
+    fn check_invariants_reports_an_abortable_job_of_an_inactive_root() {
+        const CLEANUP_READY_ROOT: TreeNode = TreeNode {
+            state: JobState::CleanupReady,
+            ..PLAIN_NODE
+        };
+        let mut cancelled_root_tree = tree(
+            BLOCKING_ROOT,
+            [
+                (
+                    2,
+                    TreeNode {
+                        state: JobState::BlockingOnChildren,
+                        ..CHILD_NODE
+                    },
+                ),
+                (3, GRANDCHILD),
+            ],
+        );
+        cancelled_root_tree.apply_state(ROOT_ID, JobState::Cancelled);
+        for (description, structure, expected) in [
+            (
+                "a cleanup-ready root with a cleanup-ready child",
+                tree(
+                    CLEANUP_READY_ROOT,
+                    [(
+                        2,
+                        TreeNode {
+                            state: JobState::CleanupReady,
+                            has_cleanup: true,
+                            ..CHILD_NODE
+                        },
+                    )],
+                ),
+                Ok(()),
+            ),
+            (
+                "a cleanup-ready root with a commit-ready child",
+                tree(
+                    CLEANUP_READY_ROOT,
+                    [(
+                        2,
+                        TreeNode {
+                            state: JobState::CommitReady,
+                            has_commit: true,
+                            ..CHILD_NODE
+                        },
+                    )],
+                ),
+                Err(Violation::AbortableJobOfInactiveRoot(JobId::from(2))),
+            ),
+            (
+                "a cleanup-ready root with a running child",
+                tree(CLEANUP_READY_ROOT, [(2, CHILD_NODE)]),
+                Err(Violation::AbortableJobOfInactiveRoot(JobId::from(2))),
+            ),
+            (
+                "a cancelled root with a blocking child",
+                cancelled_root_tree,
+                Err(Violation::AbortableJobOfInactiveRoot(JobId::from(2))),
             ),
         ] {
             assert_eq!(structure.check_invariants(), expected, "{description}");

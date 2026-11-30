@@ -133,8 +133,12 @@ impl MockStorageClient {
     ///
     /// # Returns
     ///
-    /// The lane's next scripted batch, or an empty batch under the current session if the lane's
-    /// script is exhausted.
+    /// A tuple containing:
+    ///
+    /// * The session of the lane's next scripted batch, or the current session if the lane's script
+    ///   is exhausted.
+    /// * The entries of the lane's next scripted batch, or no entries if the lane's script is
+    ///   exhausted.
     fn serve_batch(
         &self,
         batches: &Mutex<VecDeque<(SessionId, Vec<InboundEntry>)>>,

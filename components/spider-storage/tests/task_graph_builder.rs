@@ -121,8 +121,11 @@ pub fn incompressible(size: u64) -> Vec<u8> {
 ///
 /// # Returns
 ///
-/// The submitted task graph and the corresponding job inputs (one msgpack-serialized payload of
-/// `payload_size` zero bytes per task).
+/// A tuple containing:
+///
+/// * The submitted task graph.
+/// * The corresponding job inputs (one msgpack-serialized payload of `payload_size` zero bytes per
+///   task).
 ///
 /// # Panics
 ///
@@ -220,8 +223,11 @@ pub fn build_flat_task_graph(
 ///
 /// # Returns
 ///
-/// The submitted task graph and the corresponding job inputs (1,000 msgpack-serialized payloads of
-/// 128 zero bytes each for layer 0's 1,000 tasks x 1 input).
+/// A tuple containing:
+///
+/// * The submitted task graph.
+/// * The corresponding job inputs (1,000 msgpack-serialized payloads of 128 zero bytes each for
+///   layer 0's 1,000 tasks x 1 input).
 ///
 /// # Panics
 ///

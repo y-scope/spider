@@ -95,6 +95,8 @@ impl ExecutionSuccessOutcome {
     ///
     /// # Returns
     ///
+    /// A tuple containing:
+    ///
     /// * The wire-format task outputs.
     /// * The child job submissions in submission order.
     #[must_use]
