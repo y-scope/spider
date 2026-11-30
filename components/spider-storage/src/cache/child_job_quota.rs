@@ -36,6 +36,10 @@ impl CheckedSuccessReport {
     /// * [`ReportRejection::OutputsTooLarge`] if the outputs exceed [`MAX_REPORT_OUTPUTS_SIZE`].
     /// * [`ReportRejection::ChildTooLarge`] if a child exceeds `max_child_size`.
     /// * [`ReportRejection::ChildrenTooLarge`] if the children exceed [`MAX_REPORT_CHILDREN_SIZE`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if an output's length doesn't fit in `u64`.
     pub fn create(
         task_outputs: Vec<TaskOutput>,
         children: Vec<CompressedJobSubmission>,

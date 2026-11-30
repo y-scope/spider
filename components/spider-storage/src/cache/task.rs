@@ -2300,6 +2300,14 @@ mod tests {
     #[tokio::test]
     async fn only_a_live_instance_of_a_running_task_with_matching_outputs_is_succeedable()
     -> anyhow::Result<()> {
+        struct Case<'tcb> {
+            description: &'static str,
+            tcb: &'tcb SharedTaskControlBlock,
+            instance_id: TaskInstanceId,
+            num_task_outputs: usize,
+            is_expected: fn(&Result<(), CacheError>) -> bool,
+        }
+
         let running_task_graph = build_task_graph_with_single_tcb(2, 0, 1, 1).await;
         let running_tcb = running_task_graph
             .get_task_control_block(0)
@@ -2321,19 +2329,13 @@ mod tests {
             .await?;
         succeed_instance(&succeeded_tcb, succeeded_instance_id, vec![vec![0u8; 4]]).await?;
 
-        let cases: [(
-            &str,
-            &SharedTaskControlBlock,
-            TaskInstanceId,
-            usize,
-            fn(&Result<(), CacheError>) -> bool,
-        ); 4] = [
-            (
-                "an unknown instance",
-                &running_tcb,
-                next_instance_id(),
-                1,
-                |result| {
+        for case in [
+            Case {
+                description: "an unknown instance",
+                tcb: &running_tcb,
+                instance_id: next_instance_id(),
+                num_task_outputs: 1,
+                is_expected: |result| {
                     matches!(
                         result,
                         Err(CacheError::StaleState(
@@ -2341,13 +2343,13 @@ mod tests {
                         ))
                     )
                 },
-            ),
-            (
-                "a surviving instance of a succeeded task",
-                &succeeded_tcb,
-                surviving_instance_id,
-                1,
-                |result| {
+            },
+            Case {
+                description: "a surviving instance of a succeeded task",
+                tcb: &succeeded_tcb,
+                instance_id: surviving_instance_id,
+                num_task_outputs: 1,
+                is_expected: |result| {
                     matches!(
                         result,
                         Err(CacheError::StaleState(
@@ -2355,13 +2357,13 @@ mod tests {
                         ))
                     )
                 },
-            ),
-            (
-                "a live instance with too many outputs",
-                &running_tcb,
-                live_instance_id,
-                2,
-                |result| {
+            },
+            Case {
+                description: "a live instance with too many outputs",
+                tcb: &running_tcb,
+                instance_id: live_instance_id,
+                num_task_outputs: 2,
+                is_expected: |result| {
                     matches!(
                         result,
                         Err(CacheError::ReportRejected(
@@ -2372,20 +2374,24 @@ mod tests {
                         ))
                     )
                 },
-            ),
-            (
-                "a live instance with matching outputs",
-                &running_tcb,
-                live_instance_id,
-                1,
-                |result| matches!(result, Ok(())),
-            ),
-        ];
-        for (description, tcb, instance_id, num_task_outputs, is_expected) in cases {
-            let result = tcb
-                .ensure_task_instance_succeedable(instance_id, num_task_outputs)
+            },
+            Case {
+                description: "a live instance with matching outputs",
+                tcb: &running_tcb,
+                instance_id: live_instance_id,
+                num_task_outputs: 1,
+                is_expected: |result| matches!(result, Ok(())),
+            },
+        ] {
+            let result = case
+                .tcb
+                .ensure_task_instance_succeedable(case.instance_id, case.num_task_outputs)
                 .await;
-            assert!(is_expected(&result), "{description} gave {result:?}");
+            assert!(
+                (case.is_expected)(&result),
+                "{} gave {result:?}",
+                case.description
+            );
         }
         Ok(())
     }
