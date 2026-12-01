@@ -179,13 +179,8 @@ impl<
         hooks: TestHooks,
         tree: TreeControlBlock,
     ) -> Result<Self, CacheError> {
-        let RecoverableJobContext {
-            id,
-            resource_group_id,
-            state: recoverable_state,
-            submission,
-            lineage: _,
-        } = recoverable_job_context;
+        let (id, resource_group_id, recoverable_state, submission, _) =
+            recoverable_job_context.into_parts();
 
         let state = recoverable_state.job_state();
         let (num_incomplete_tasks, task_graph) = match recoverable_state {

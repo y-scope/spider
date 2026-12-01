@@ -289,8 +289,8 @@ async fn recover_trees<
 > {
     let mut recovered_trees = Vec::new();
     for recoverable_job in db.get_recoverable_jobs().await? {
-        let id = recoverable_job.id;
-        let state = recoverable_job.state.job_state();
+        let id = recoverable_job.id();
+        let state = recoverable_job.state().job_state();
         let (tree, receivers) = TreeControlBlock::new(shutdown_handle.clone());
         let jcb = SharedJobControlBlock::recover(
             recoverable_job,

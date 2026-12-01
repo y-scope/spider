@@ -17,7 +17,6 @@ use crate::db::ExternalJobOrchestration;
 use crate::db::InternalJobOrchestration;
 use crate::db::JobLineage;
 use crate::db::RecoverableJobContext;
-use crate::db::RecoverableJobState;
 use crate::db::TreeTransition;
 use crate::db::error::ExpectedStates;
 use crate::db::mariadb::MariaDbStorageConnector;
@@ -400,14 +399,11 @@ impl TryFrom<RecoverableJobRowProjection> for RecoverableJobContext {
     ///
     /// Returns an error if:
     ///
-    /// * [`DbError::CorruptedDbState`] if:
-    ///   * The row has only one of a parent and a root.
-    ///   * The row is not in a recoverable state.
-    ///   * The row is commit-ready without outputs.
-    ///   * The row is commit-ready without a commit task, or cleanup-ready without a cleanup task.
+    /// * [`DbError::CorruptedDbState`] if the row has only one of a parent and a root.
     /// * Forwards [`SerializedTaskOutputs::deserialize_from_raw`]'s return values on failure.
     /// * Forwards [`ValidatedJobSubmission::create`]'s return values as
     ///   [`DbError::CorruptedDbState`] on failure.
+    /// * Forwards [`RecoverableJobContext::create`]'s return values on failure.
     fn try_from(row: RecoverableJobRowProjection) -> Result<Self, Self::Error> {
         let job_id = row.id;
         let corrupted = |what: &str| DbError::CorruptedDbState(format!("job `{job_id}` {what}"));
@@ -437,37 +433,14 @@ impl TryFrom<RecoverableJobRowProjection> for RecoverableJobContext {
                     .map_err(|e| DbError::ValueDeserializationFailure(Box::new(e)))
             })
             .transpose()?;
-        let task_graph = submission.task_graph();
-        let state = match row.state {
-            JobState::Ready => RecoverableJobState::Ready,
-            JobState::Running => RecoverableJobState::Running,
-            JobState::CommitReady => RecoverableJobState::CommitReady {
-                commit_task: task_graph
-                    .get_commit_task_descriptor()
-                    .cloned()
-                    .ok_or_else(|| corrupted("is commit-ready without a commit task"))?,
-                outputs: outputs.ok_or_else(|| corrupted("is commit-ready without outputs"))?,
-            },
-            JobState::CleanupReady => RecoverableJobState::CleanupReady {
-                cleanup_task: task_graph
-                    .get_cleanup_task_descriptor()
-                    .cloned()
-                    .ok_or_else(|| corrupted("is cleanup-ready without a cleanup task"))?,
-            },
-            state @ (JobState::BlockingOnChildren
-            | JobState::Succeeded
-            | JobState::Failed
-            | JobState::Cancelled) => {
-                return Err(corrupted(&format!("is loaded for recovery while {state}")));
-            }
-        };
-        Ok(Self {
-            id: job_id,
-            resource_group_id: row.resource_group_id,
-            state,
+        Self::create(
+            job_id,
+            row.resource_group_id,
+            row.state,
             submission,
+            outputs,
             lineage,
-        })
+        )
     }
 }
 
@@ -537,18 +510,6 @@ mod tests {
         }
     }
 
-    /// # Returns
-    ///
-    /// [`row`] with neither a commit task nor a cleanup task.
-    fn row_without_termination_tasks(state: JobState) -> RecoverableJobRowProjection {
-        RecoverableJobRowProjection {
-            compressed_serialized_task_graph: compress_task_graph(
-                &create_test_task_graph_with_termination_tasks(None, None),
-            ),
-            ..row(state)
-        }
-    }
-
     #[test]
     fn a_row_is_parsed_into_its_lineage_and_the_data_that_its_state_needs() -> anyhow::Result<()> {
         for (description, row, expected_lineage, expected_state) in [
@@ -585,21 +546,10 @@ mod tests {
                     outputs: outputs(),
                 },
             ),
-            (
-                "a cleanup-ready child",
-                row(JobState::CleanupReady),
-                Some(JobLineage {
-                    parent_id: JobId::from(2),
-                    root_id: JobId::from(1),
-                }),
-                RecoverableJobState::CleanupReady {
-                    cleanup_task: termination_task("cleanup"),
-                },
-            ),
         ] {
-            let context = RecoverableJobContext::try_from(row)?;
+            let (id, _, state, _, lineage) = RecoverableJobContext::try_from(row)?.into_parts();
             assert_eq!(
-                (context.id, context.lineage, context.state),
+                (id, lineage, state),
                 (JOB_ID, expected_lineage, expected_state),
                 "{description}"
             );
@@ -615,33 +565,21 @@ mod tests {
                     root_id: None,
                     ..row(JobState::Running)
                 },
-                "has the parent `2` but no root".to_owned(),
+                "has the parent `2` but no root",
             ),
             (
                 RecoverableJobRowProjection {
                     parent_id: None,
                     ..row(JobState::Running)
                 },
-                "has the root `1` but no parent".to_owned(),
+                "has the root `1` but no parent",
             ),
             (
                 RecoverableJobRowProjection {
                     serialized_job_outputs: None,
                     ..row(JobState::CommitReady)
                 },
-                "is commit-ready without outputs".to_owned(),
-            ),
-            (
-                row_without_termination_tasks(JobState::CommitReady),
-                "is commit-ready without a commit task".to_owned(),
-            ),
-            (
-                row_without_termination_tasks(JobState::CleanupReady),
-                "is cleanup-ready without a cleanup task".to_owned(),
-            ),
-            (
-                row(JobState::Succeeded),
-                format!("is loaded for recovery while {}", JobState::Succeeded),
+                "is commit-ready without outputs",
             ),
         ] {
             let expected_message = format!("job `{JOB_ID}` {expected_message}");

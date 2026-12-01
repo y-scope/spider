@@ -402,7 +402,10 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
         .get_recoverable_jobs()
         .await?
         .into_iter()
-        .map(|context| (context.id, context.state.job_state(), context.lineage))
+        .map(|context| {
+            let (id, _, state, _, lineage) = context.into_parts();
+            (id, state.job_state(), lineage)
+        })
         .collect();
     recoverable_jobs.sort_by_key(|(job_id, ..)| job_id.get());
     let mut expected_recoverable_jobs = Vec::new();
