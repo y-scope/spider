@@ -495,9 +495,8 @@ impl SharedTaskControlBlock {
     ///
     /// * [`ReportRejection::OutputsLengthMismatch`] if `num_task_outputs` doesn't match the number
     ///   of outputs of the task.
-    /// * Forwards [`TaskControlBlockBase::ensure_succeedable_or_remove_if_terminated`]'s return
-    ///   values on failure.
-    pub(super) async fn ensure_task_instance_succeedable_or_remove_if_terminated(
+    /// * Forwards [`TaskControlBlockBase::admit_success`]'s return values on failure.
+    pub(super) async fn admit_task_instance_success(
         &self,
         instance_id: TaskInstanceId,
         num_task_outputs: usize,
@@ -510,8 +509,7 @@ impl SharedTaskControlBlock {
             }
             .into());
         }
-        tcb.base
-            .ensure_succeedable_or_remove_if_terminated(instance_id)
+        tcb.base.admit_success(instance_id)
     }
 
     /// Marks a task instance as succeeded, stores the children that its report prepared, if any,
@@ -1036,10 +1034,7 @@ impl TaskControlBlockBase {
     ///   instance pool.
     /// * [`StaleStateError::TaskAlreadyTerminated`] if the task is already in a terminal state.
     /// * [`InternalError::TaskNotRunning`] if the task is not in the running state.
-    fn ensure_succeedable_or_remove_if_terminated(
-        &mut self,
-        instance_id: TaskInstanceId,
-    ) -> Result<(), CacheError> {
+    fn admit_success(&mut self, instance_id: TaskInstanceId) -> Result<(), CacheError> {
         if !self.instance_pool.contains(instance_id) {
             return Err(StaleStateError::InvalidTaskInstanceId.into());
         }
@@ -2393,10 +2388,7 @@ mod tests {
         ] {
             let result = case
                 .tcb
-                .ensure_task_instance_succeedable_or_remove_if_terminated(
-                    case.instance_id,
-                    case.num_task_outputs,
-                )
+                .admit_task_instance_success(case.instance_id, case.num_task_outputs)
                 .await;
             assert!(
                 (case.is_expected)(&result),

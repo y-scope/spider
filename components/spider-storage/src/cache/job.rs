@@ -825,9 +825,8 @@ impl<
     ///
     /// * [`ReportRejection::TooDeep`] if the children would be deeper than [`MAX_DEPTH`].
     /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
-    /// * Forwards
-    ///   [`SharedTaskControlBlock::ensure_task_instance_succeedable_or_remove_if_terminated`]'s
-    ///   return values on failure.
+    /// * Forwards [`SharedTaskControlBlock::admit_task_instance_success`]'s return values on
+    ///   failure.
     /// * Forwards [`JobControlBlock::hit_hook`]'s return values on failure.
     /// * Forwards [`ChildJobQuotaGuard::prepare_children`]'s return values on failure.
     ///
@@ -851,11 +850,8 @@ impl<
         }
         let child_job_quota_guard = jcb.child_job_quota.lock().await;
         let job = jcb.job_execution_state.read_running().await?;
-        tcb.ensure_task_instance_succeedable_or_remove_if_terminated(
-            task_instance_id,
-            task_outputs.len(),
-        )
-        .await?;
+        tcb.admit_task_instance_success(task_instance_id, task_outputs.len())
+            .await?;
         drop(job);
         jcb.hit_hook(
             HookPoint::TaskSuccessBeforeChildrenBuild,
