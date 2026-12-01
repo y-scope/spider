@@ -460,6 +460,29 @@ impl TestEnv {
 
     /// # Returns
     ///
+    /// A future that reports the success of the instance `task_instance_id` of `job_id`'s cleanup
+    /// task. The future:
+    ///
+    /// * Resolves to [`ServiceState::succeed_cleanup_task_instance`]'s return values.
+    /// * Panics if the report isn't answered within [`RPC_TIMEOUT`].
+    pub fn cleanup_success(
+        &self,
+        job_id: JobId,
+        task_instance_id: TaskInstanceId,
+    ) -> impl Future<Output = JobResult> + Send + use<> {
+        let service = self.service.clone();
+        async move {
+            bounded_rpc(service.succeed_cleanup_task_instance(
+                service.session_id(),
+                job_id,
+                task_instance_id,
+            ))
+            .await
+        }
+    }
+
+    /// # Returns
+    ///
     /// A future that reports the failure of the task instance `task_instance_id` of `task_id` of
     /// `job_id` with `message`. The future:
     ///
@@ -1082,29 +1105,6 @@ impl TestEnv {
         );
         assert_eq!(self.row_state(job_id).await, expected);
         assert!(!self.is_fatal());
-    }
-
-    /// # Returns
-    ///
-    /// A future that reports the success of the instance `task_instance_id` of `job_id`'s cleanup
-    /// task. The future:
-    ///
-    /// * Resolves to [`ServiceState::succeed_cleanup_task_instance`]'s return values.
-    /// * Panics if the report isn't answered within [`RPC_TIMEOUT`].
-    fn cleanup_success(
-        &self,
-        job_id: JobId,
-        task_instance_id: TaskInstanceId,
-    ) -> impl Future<Output = JobResult> + Send + use<> {
-        let service = self.service.clone();
-        async move {
-            bounded_rpc(service.succeed_cleanup_task_instance(
-                service.session_id(),
-                job_id,
-                task_instance_id,
-            ))
-            .await
-        }
     }
 
     /// # Returns
