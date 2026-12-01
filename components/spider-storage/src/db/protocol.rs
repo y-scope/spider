@@ -500,8 +500,10 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
 
     /// Counts the child rows of each job of `parent_ids` by state.
     ///
-    /// This operation is not atomic: each batch of `parent_ids` is counted by its own statement, so
-    /// the counts of different batches may come from different snapshots of the database.
+    /// This method doesn't guarantee atomicity: the counts of different jobs may reflect their
+    /// child rows at different points in time. It's meant for recovery at startup, before serving
+    /// starts and while the fence keeps a previous instance from writing, so no job changes while
+    /// it runs.
     ///
     /// # Parameters
     ///
