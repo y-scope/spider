@@ -1203,9 +1203,7 @@ async fn assert_waiting(report: &mut JoinHandle<JobResult>, what: &str) {
 ///
 /// `num_children` copies of [`chain_child`] of `num_tasks` tasks.
 fn chain_children(num_tasks: usize, num_children: usize) -> Vec<CompressedJobSubmission> {
-    iter::repeat_with(|| chain_child(num_tasks))
-        .take(num_children)
-        .collect()
+    vec![chain_child(num_tasks); num_children]
 }
 
 /// # Returns

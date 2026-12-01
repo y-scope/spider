@@ -325,8 +325,7 @@ impl PreparedChildren<'_> {
     ///
     /// The prepared children, in report order, for the task to store.
     pub(super) fn commit(mut self) -> Vec<PreparedChild> {
-        *self.quota_guard.committed_usage =
-            *self.quota_guard.committed_usage + ChildJobUsage::of(&self.children);
+        *self.quota_guard.committed_usage = self.usage_after_commit;
         self.children
     }
 }
