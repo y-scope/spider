@@ -309,7 +309,7 @@ impl InternalJobOrchestration for MariaDbStorageConnector {
             .fetch_all(&self.pool)
             .await?
             .into_iter()
-            .map(RecoverableJobRowProjection::into_recoverable_job_context)
+            .map(RecoverableJobContext::try_from)
             .collect()
     }
 
@@ -387,8 +387,10 @@ struct RecoverableJobRowProjection {
     root_id: Option<JobId>,
 }
 
-impl RecoverableJobRowProjection {
-    /// Converts the row projection into [`RecoverableJobContext`].
+impl TryFrom<RecoverableJobRowProjection> for RecoverableJobContext {
+    type Error = DbError;
+
+    /// Converts a [`RecoverableJobRowProjection`] into [`RecoverableJobContext`].
     ///
     /// # Returns
     ///
@@ -406,10 +408,10 @@ impl RecoverableJobRowProjection {
     /// * Forwards [`SerializedTaskOutputs::deserialize_from_raw`]'s return values on failure.
     /// * Forwards [`ValidatedJobSubmission::create`]'s return values as
     ///   [`DbError::CorruptedDbState`] on failure.
-    fn into_recoverable_job_context(self) -> Result<RecoverableJobContext, DbError> {
-        let job_id = self.id;
+    fn try_from(row: RecoverableJobRowProjection) -> Result<Self, Self::Error> {
+        let job_id = row.id;
         let corrupted = |what: &str| DbError::CorruptedDbState(format!("job `{job_id}` {what}"));
-        let lineage = match (self.parent_id, self.root_id) {
+        let lineage = match (row.parent_id, row.root_id) {
             (None, None) => None,
             (Some(parent_id), Some(root_id)) => Some(JobLineage { parent_id, root_id }),
             (Some(parent_id), None) => {
@@ -424,11 +426,11 @@ impl RecoverableJobRowProjection {
             }
         };
         let submission = ValidatedJobSubmission::create(
-            self.compressed_serialized_task_graph,
-            self.compressed_serialized_job_inputs,
+            row.compressed_serialized_task_graph,
+            row.compressed_serialized_job_inputs,
         )
         .map_err(|e| DbError::CorruptedDbState(e.to_string()))?;
-        let outputs = self
+        let outputs = row
             .serialized_job_outputs
             .map(|outputs| {
                 SerializedTaskOutputs::deserialize_from_raw(&outputs)
@@ -436,7 +438,7 @@ impl RecoverableJobRowProjection {
             })
             .transpose()?;
         let task_graph = submission.task_graph();
-        let state = match self.state {
+        let state = match row.state {
             JobState::Ready => RecoverableJobState::Ready,
             JobState::Running => RecoverableJobState::Running,
             JobState::CommitReady => RecoverableJobState::CommitReady {
@@ -459,9 +461,9 @@ impl RecoverableJobRowProjection {
                 return Err(corrupted(&format!("is loaded for recovery while {state}")));
             }
         };
-        Ok(RecoverableJobContext {
+        Ok(Self {
             id: job_id,
-            resource_group_id: self.resource_group_id,
+            resource_group_id: row.resource_group_id,
             state,
             submission,
             lineage,
@@ -482,6 +484,7 @@ mod tests {
     use super::RecoverableJobRowProjection;
     use crate::db::DbError;
     use crate::db::JobLineage;
+    use crate::db::RecoverableJobContext;
     use crate::db::RecoverableJobState;
     use crate::job_submission::compress_job_inputs;
     use crate::job_submission::compress_task_graph;
@@ -594,7 +597,7 @@ mod tests {
                 },
             ),
         ] {
-            let context = row.into_recoverable_job_context()?;
+            let context = RecoverableJobContext::try_from(row)?;
             assert_eq!(
                 (context.id, context.lineage, context.state),
                 (JOB_ID, expected_lineage, expected_state),
@@ -642,7 +645,7 @@ mod tests {
             ),
         ] {
             let expected_message = format!("job `{JOB_ID}` {expected_message}");
-            let error = row.into_recoverable_job_context().err();
+            let error = RecoverableJobContext::try_from(row).err();
             assert!(
                 matches!(
                     &error,
