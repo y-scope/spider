@@ -32,6 +32,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
+use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::tree::TreeControlBlock;
@@ -48,7 +49,6 @@ use crate::limits::MAX_REPORT_OUTPUTS_SIZE;
 use crate::state::JobCache;
 use crate::state::JobCacheGcHandle;
 use crate::state::StorageServerError;
-use crate::state::error::ReportRejection;
 use crate::state::service::ServiceState;
 use crate::state::service::ServiceStateParams;
 use crate::state::service::test_utils::TEST_SESSION_ID;

@@ -26,6 +26,7 @@ use crate::db::mariadb::mysql_error::MYSQL_ER_FK_CONSTRAINT;
 use crate::db::mariadb::mysql_error::has_mysql_error_number;
 use crate::db::mariadb::schema::JOBS_TABLE_NAME;
 use crate::db::mariadb::schema::STORAGE_FENCE_TABLE_NAME;
+use crate::job_submission::CompressedJobSubmission;
 use crate::job_submission::ValidatedCompressedJobSubmission;
 use crate::job_submission::ValidatedJobSubmission;
 
@@ -429,10 +430,10 @@ impl TryFrom<RecoverableJobRowProjection> for RecoverableJobContext {
                 )));
             }
         };
-        let submission = ValidatedJobSubmission::create(
-            row.compressed_serialized_task_graph,
-            row.compressed_serialized_job_inputs,
-        )
+        let submission = ValidatedJobSubmission::create(CompressedJobSubmission {
+            compressed_serialized_task_graph: row.compressed_serialized_task_graph,
+            compressed_serialized_job_inputs: row.compressed_serialized_job_inputs,
+        })
         .map_err(|e| DbError::CorruptedDbState(e.to_string()))?;
         let outputs = row
             .serialized_job_outputs

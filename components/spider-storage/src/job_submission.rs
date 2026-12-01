@@ -1,7 +1,10 @@
+use spider_core::compression::decode_bounded_zstd_bytes;
+use spider_core::compression::{self};
 pub use spider_core::job::submission::CompressedJobSubmission;
 use spider_core::task::TaskGraph;
 use spider_core::task::{self};
 use spider_core::types::io::TaskGraphInput;
+use spider_core::types::io::TaskGraphInputError;
 
 /// Errors produced while constructing a [`ValidatedJobSubmission`] from its compressed
 /// serializations.
@@ -14,6 +17,10 @@ pub enum JobSubmissionError {
     /// The compressed job inputs could not be deserialized into a [`TaskGraphInput`].
     #[error("failed to deserialize the job inputs: {0}")]
     InputsDeserialization(#[source] Box<dyn std::error::Error + Send + Sync>),
+
+    /// The task graph and job inputs decompress to more than the maximum size.
+    #[error("task graph and job inputs decompress to more than {max_size} bytes")]
+    DecompressedTooLarge { max_size: u64 },
 
     /// The task graph contains no tasks.
     #[error("task graph must contain at least one task")]
@@ -49,7 +56,7 @@ pub struct ValidatedJobSubmission {
 }
 
 impl ValidatedJobSubmission {
-    /// Creates a new validated job submission from its compressed serializations.
+    /// Creates a new validated job submission from `compressed_job_submission`.
     ///
     /// The compressed task graph and job inputs are deserialized in place, then validated for
     /// consistency. The compressed buffers are retained verbatim for the database to persist.
@@ -62,19 +69,76 @@ impl ValidatedJobSubmission {
     ///
     /// Returns an error if:
     ///
-    /// * Forwards [`TaskGraph::from_zstd_compressed_json`]'s return values on failure.
-    /// * Forwards [`TaskGraphInput::from_zstd_compressed_bytes`]'s return values on failure.
+    /// * Forwards [`Self::create_bounded`]'s return values on failure.
+    pub fn create(
+        compressed_job_submission: CompressedJobSubmission,
+    ) -> Result<Self, JobSubmissionError> {
+        Self::create_bounded(compressed_job_submission, u64::MAX)
+    }
+
+    /// Creates a new validated job submission from `compressed_job_submission`, whose task graph
+    /// and job inputs decompress to at most `max_decompressed_size` bytes in total.
+    ///
+    /// The compressed task graph and job inputs are deserialized in place, then validated for
+    /// consistency. The compressed buffers are retained verbatim for the database to persist.
+    ///
+    /// # Returns
+    ///
+    /// The validated job submission on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`JobSubmissionError::DecompressedTooLarge`] if the task graph and job inputs decompress
+    ///   to more than `max_decompressed_size` bytes.
+    /// * [`JobSubmissionError::TaskGraphDeserialization`] if [`decode_bounded_zstd_bytes`] fails
+    ///   otherwise for the task graph.
+    /// * [`JobSubmissionError::InputsDeserialization`] if:
+    ///   * [`decode_bounded_zstd_bytes`] fails otherwise for the job inputs.
+    ///   * [`TaskGraphInput::from_wire_bytes`] fails.
     /// * [`JobSubmissionError::TaskGraphEmpty`] if the task graph contains no tasks.
     /// * [`JobSubmissionError::TaskGraphInputSizeMismatch`] if the number of positional inputs does
     ///   not match the number of graph inputs.
-    pub fn create(
-        compressed_serialized_task_graph: Vec<u8>,
-        compressed_serialized_job_inputs: Vec<u8>,
+    /// * Forwards [`TaskGraph::from_json_bytes`]'s return values on failure.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the number of decompressed bytes doesn't fit in `u64`.
+    pub fn create_bounded(
+        compressed_job_submission: CompressedJobSubmission,
+        max_decompressed_size: u64,
     ) -> Result<Self, JobSubmissionError> {
-        let task_graph = TaskGraph::from_zstd_compressed_json(&compressed_serialized_task_graph)?;
-        let task_graph_input =
-            TaskGraphInput::from_zstd_compressed_bytes(&compressed_serialized_job_inputs)
-                .map_err(|e| JobSubmissionError::InputsDeserialization(Box::new(e)))?;
+        let CompressedJobSubmission {
+            compressed_serialized_task_graph,
+            compressed_serialized_job_inputs,
+        } = compressed_job_submission;
+        let too_large = || JobSubmissionError::DecompressedTooLarge {
+            max_size: max_decompressed_size,
+        };
+        let task_graph_json =
+            decode_bounded_zstd_bytes(&compressed_serialized_task_graph, max_decompressed_size)
+                .map_err(|error| match error {
+                    compression::Error::ZstdDecompressedTooLarge { .. } => too_large(),
+                    error => JobSubmissionError::TaskGraphDeserialization(error.into()),
+                })?;
+        let task_graph_json_size =
+            u64::try_from(task_graph_json.len()).expect("`usize` should fit in `u64`");
+        let task_graph = TaskGraph::from_json_bytes(&task_graph_json)?;
+        drop(task_graph_json);
+        let job_inputs_wire_bytes = decode_bounded_zstd_bytes(
+            &compressed_serialized_job_inputs,
+            max_decompressed_size.saturating_sub(task_graph_json_size),
+        )
+        .map_err(|error| match error {
+            compression::Error::ZstdDecompressedTooLarge { .. } => too_large(),
+            error => JobSubmissionError::InputsDeserialization(Box::new(
+                TaskGraphInputError::from(error),
+            )),
+        })?;
+        let task_graph_input = TaskGraphInput::from_wire_bytes(&job_inputs_wire_bytes)
+            .map_err(|e| JobSubmissionError::InputsDeserialization(Box::new(e)))?;
+        drop(job_inputs_wire_bytes);
 
         let num_tasks = task_graph.get_num_tasks();
         if num_tasks == 0 {
@@ -214,14 +278,16 @@ pub fn create_validated_submission(
     task_graph: TaskGraph,
     task_graph_input: TaskGraphInput,
 ) -> ValidatedJobSubmission {
-    let compressed_task_graph = compress_task_graph(&task_graph);
-    let compressed_job_inputs = compress_job_inputs(&task_graph_input);
-    ValidatedJobSubmission::create(compressed_task_graph, compressed_job_inputs)
-        .expect("job submission should be valid")
+    ValidatedJobSubmission::create(CompressedJobSubmission {
+        compressed_serialized_task_graph: compress_task_graph(&task_graph),
+        compressed_serialized_job_inputs: compress_job_inputs(&task_graph_input),
+    })
+    .expect("job submission should be valid")
 }
 
 #[cfg(test)]
 mod tests {
+    use spider_core::compression::decode_zstd_bytes;
     use spider_core::task::DataTypeDescriptor;
     use spider_core::task::ExecutionPolicy;
     use spider_core::task::TaskDescriptor;
@@ -277,10 +343,12 @@ mod tests {
     fn empty_task_graph_fails() {
         let graph =
             SubmittedTaskGraph::new(None, None).expect("task graph creation should succeed");
-        let result = ValidatedJobSubmission::create(
-            compress_task_graph(&graph),
-            compress_job_inputs(&TaskGraphInputBuilder::new().build()),
-        );
+        let result = ValidatedJobSubmission::create(CompressedJobSubmission {
+            compressed_serialized_task_graph: compress_task_graph(&graph),
+            compressed_serialized_job_inputs: compress_job_inputs(
+                &TaskGraphInputBuilder::new().build(),
+            ),
+        });
         assert!(
             matches!(result, Err(JobSubmissionError::TaskGraphEmpty)),
             "empty task graph should return TaskGraphEmpty"
@@ -288,12 +356,55 @@ mod tests {
     }
 
     #[test]
+    fn a_bounded_submission_is_rejected_once_it_decompresses_to_more_than_its_max_size()
+    -> anyhow::Result<()> {
+        let mut builder = TaskGraphInputBuilder::new();
+        builder.append_task_input(vec![1u8; 1024].as_slice())?;
+        let compressed_job_submission = CompressedJobSubmission {
+            compressed_serialized_task_graph: compress_task_graph(&create_single_task_graph(1)),
+            compressed_serialized_job_inputs: compress_job_inputs(&builder.build()),
+        };
+        let task_graph_json_size = u64::try_from(
+            decode_zstd_bytes(&compressed_job_submission.compressed_serialized_task_graph)?.len(),
+        )?;
+        let decompressed_size = task_graph_json_size
+            + u64::try_from(
+                decode_zstd_bytes(&compressed_job_submission.compressed_serialized_job_inputs)?
+                    .len(),
+            )?;
+
+        ValidatedJobSubmission::create_bounded(
+            compressed_job_submission.clone(),
+            decompressed_size,
+        )?;
+
+        for max_decompressed_size in [task_graph_json_size - 1, decompressed_size - 1] {
+            let result = ValidatedJobSubmission::create_bounded(
+                compressed_job_submission.clone(),
+                max_decompressed_size,
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(JobSubmissionError::DecompressedTooLarge { max_size })
+                        if max_size == max_decompressed_size
+                ),
+                "a submission of {decompressed_size} bytes bounded to {max_decompressed_size} \
+                 bytes gave {result:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn mismatched_input_count_fails() {
         let graph = create_single_task_graph(1);
-        let result = ValidatedJobSubmission::create(
-            compress_task_graph(&graph),
-            compress_job_inputs(&TaskGraphInputBuilder::new().build()),
-        );
+        let result = ValidatedJobSubmission::create(CompressedJobSubmission {
+            compressed_serialized_task_graph: compress_task_graph(&graph),
+            compressed_serialized_job_inputs: compress_job_inputs(
+                &TaskGraphInputBuilder::new().build(),
+            ),
+        });
         assert!(
             matches!(
                 result,
@@ -316,10 +427,10 @@ mod tests {
         builder.append_shared_task_input(shared_id)?;
         let task_graph_input = builder.build();
 
-        let submission = ValidatedJobSubmission::create(
-            compress_task_graph(&create_single_task_graph(2)),
-            compress_job_inputs(&task_graph_input),
-        )?;
+        let submission = ValidatedJobSubmission::create(CompressedJobSubmission {
+            compressed_serialized_task_graph: compress_task_graph(&create_single_task_graph(2)),
+            compressed_serialized_job_inputs: compress_job_inputs(&task_graph_input),
+        })?;
         let (_, validated_task_graph_input, _) = submission.into_parts();
         assert_eq!(validated_task_graph_input, task_graph_input);
         Ok(())
@@ -332,10 +443,10 @@ mod tests {
         builder.create_shared_input_payload("second")?;
         builder.append_shared_task_input(first_shared_id)?;
 
-        let result = ValidatedJobSubmission::create(
-            compress_task_graph(&create_single_task_graph(2)),
-            compress_job_inputs(&builder.build()),
-        );
+        let result = ValidatedJobSubmission::create(CompressedJobSubmission {
+            compressed_serialized_task_graph: compress_task_graph(&create_single_task_graph(2)),
+            compressed_serialized_job_inputs: compress_job_inputs(&builder.build()),
+        });
         assert!(
             matches!(
                 result,
@@ -370,26 +481,26 @@ mod tests {
     fn compressed_returns_the_serializations_it_was_created_from() -> anyhow::Result<()> {
         let mut builder = TaskGraphInputBuilder::new();
         builder.append_task_input(&[1u8; 4])?;
-        let compressed_task_graph = compress_task_graph(&create_single_task_graph(1));
-        let compressed_job_inputs = compress_job_inputs(&builder.build());
+        let compressed_job_submission = CompressedJobSubmission {
+            compressed_serialized_task_graph: compress_task_graph(&create_single_task_graph(1)),
+            compressed_serialized_job_inputs: compress_job_inputs(&builder.build()),
+        };
 
-        let submission = ValidatedJobSubmission::create(
-            compressed_task_graph.clone(),
-            compressed_job_inputs.clone(),
-        )?;
+        let submission = ValidatedJobSubmission::create(compressed_job_submission.clone())?;
         let compressed = submission.compressed();
         assert_eq!(
             compressed.compressed_serialized_task_graph(),
-            compressed_task_graph.as_slice()
+            compressed_job_submission
+                .compressed_serialized_task_graph
+                .as_slice()
         );
         assert_eq!(
             compressed.compressed_serialized_job_inputs(),
-            compressed_job_inputs.as_slice()
+            compressed_job_submission
+                .compressed_serialized_job_inputs
+                .as_slice()
         );
-        assert_eq!(
-            compressed.size(),
-            u64::try_from(compressed_task_graph.len() + compressed_job_inputs.len())?
-        );
+        assert_eq!(compressed.size(), compressed_job_submission.size());
         Ok(())
     }
 }

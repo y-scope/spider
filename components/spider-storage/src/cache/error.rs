@@ -2,6 +2,7 @@ use spider_core::job::JobState;
 use spider_core::task::TaskState;
 use spider_core::types::id::JobId;
 use spider_utils::wire::WireError;
+use tokio::task::JoinError;
 
 use crate::db::DbError;
 use crate::db::JobLineage;
@@ -21,8 +22,8 @@ pub enum CacheError {
     #[error("storage service is shutting down")]
     ServiceStopping,
 
-    #[error("task outputs length mismatch: expected {expected}, got {actual}")]
-    TaskOutputsLengthMismatch { expected: usize, actual: usize },
+    #[error(transparent)]
+    ReportRejected(#[from] ReportRejection),
 }
 
 impl From<DbError> for CacheError {
@@ -96,14 +97,12 @@ pub enum InternalError {
     #[error("job {0:?} is cancelled, but it is not the root of its tree")]
     NonRootCancelled(JobId),
 
-    /// A broken invariant: [`ServiceState::succeed_task_instance`] reserves every report's children
-    /// against the limits of one job (see [`SharedJobControlBlock::reserve_children_usage`]) before
-    /// it stores them.
+    /// A broken invariant: [`SharedJobControlBlock::succeed_task_instance`] checks every report's
+    /// children against the limits of one job, and counts them as it stores them, while no other
+    /// report with children of the job is in flight.
     ///
-    /// [`ServiceState::succeed_task_instance`]:
-    ///     crate::state::ServiceState::succeed_task_instance
-    /// [`SharedJobControlBlock::reserve_children_usage`]:
-    ///     crate::cache::job::SharedJobControlBlock::reserve_children_usage
+    /// [`SharedJobControlBlock::succeed_task_instance`]:
+    ///     crate::cache::job::SharedJobControlBlock::succeed_task_instance
     #[error(
         "job {job_id:?} registers {count} child jobs of {size} bytes, over the limits of \
          {count_limit} child jobs and {size_limit} bytes per job",
@@ -134,6 +133,9 @@ pub enum InternalError {
 
     #[error("spawned handler body failed: {0}")]
     HandlerBodyFailed(String),
+
+    #[error("decoding the child jobs of a success report panicked: {0}")]
+    ChildDecodingPanicked(JoinError),
 
     #[cfg(feature = "test-hooks")]
     #[error("injected fault: {0}")]
@@ -216,12 +218,43 @@ pub enum StaleStateError {
     JobNotSucceeded(JobState),
 }
 
-/// Enums for all errors that can occur while preparing a child job of a task's success report.
+/// Reasons to reject a task's success report. The rejection's message is the failure message of the
+/// task instance that the report fails.
 #[derive(thiserror::Error, Debug)]
-pub enum ChildPreparationError {
-    #[error(transparent)]
-    Submission(#[from] JobSubmissionError),
+pub enum ReportRejection {
+    #[error("task outputs length mismatch: expected {expected}, got {actual}")]
+    OutputsLengthMismatch { expected: usize, actual: usize },
 
-    #[error(transparent)]
-    TaskGraph(#[from] InternalError),
+    #[error("task outputs of {size} bytes exceed the limit of {limit} bytes")]
+    OutputsTooLarge { size: u64, limit: u64 },
+
+    #[error("child jobs at depth {depth} exceed the maximum depth {limit}")]
+    TooDeep { depth: u32, limit: u32 },
+
+    #[error("child job {index} of {size} bytes exceeds the limit of {limit} bytes")]
+    ChildTooLarge { index: usize, size: u64, limit: u64 },
+
+    #[error("child jobs of {size} bytes exceed the limit of {limit} bytes per report")]
+    ChildrenTooLarge { size: u64, limit: u64 },
+
+    #[error(
+        "child jobs would bring the job to {count} child jobs of {size} bytes, over the limits of \
+         {count_limit} child jobs and {size_limit} bytes per job"
+    )]
+    JobChildrenTooLarge {
+        count: usize,
+        size: u64,
+        count_limit: usize,
+        size_limit: u64,
+    },
+
+    #[error("child job {index} decompresses to more than the limit of {limit} bytes")]
+    ChildDecompressedTooLarge { index: usize, limit: u64 },
+
+    #[error("child job {index} is invalid: {source}")]
+    InvalidChild {
+        index: usize,
+        #[source]
+        source: JobSubmissionError,
+    },
 }
