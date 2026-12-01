@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use spider_core::job::JobState;
 use spider_core::types::id::JobId;
 use spider_core::types::id::ResourceGroupId;
@@ -6,6 +8,7 @@ use spider_storage::db::ChildJobInsertion;
 use spider_storage::db::DbError;
 use spider_storage::db::ExternalJobOrchestration;
 use spider_storage::db::InternalJobOrchestration;
+use spider_storage::db::JobLineage;
 use spider_storage::db::JobStateUpdate;
 use spider_storage::db::MariaDbStorageConnector;
 use spider_storage::db::TreeTransition;
@@ -330,6 +333,112 @@ async fn child_insertions_return_their_ids_in_order_across_chunks() -> anyhow::R
         );
     }
     pool.close().await;
+    drop(storage);
+    isolated_test_db.drop_database().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_across_chunks()
+-> anyhow::Result<()> {
+    const NUM_PARENTS: usize = 501;
+
+    let isolated_test_db = IsolatedTestDb::create().await;
+    let config = isolated_test_db.config();
+    let storage = MariaDbStorageConnector::connect(&config).await?;
+    let resource_group_id = create_test_resource_group(&storage).await;
+    let parent_ids = register_jobs(&storage, resource_group_id, NUM_PARENTS).await;
+    storage
+        .apply_tree_transition(TreeTransition {
+            updates: updates(&parent_ids, JobState::Ready, JobState::Running),
+            child_insertions: Vec::new(),
+        })
+        .await?;
+    let job_submission = submission_with_input(&[1]);
+    let child_ids = storage
+        .apply_tree_transition(TreeTransition {
+            updates: updates(&parent_ids, JobState::Running, JobState::BlockingOnChildren)
+                .into_iter()
+                .map(|update| JobStateUpdate {
+                    outputs: Some(vec![vec![7]]),
+                    ..update
+                })
+                .collect(),
+            child_insertions: parent_ids
+                .iter()
+                .flat_map(|parent_id| {
+                    let child_insertion = ChildJobInsertion {
+                        parent_id: *parent_id,
+                        root_id: *parent_id,
+                        resource_group_id,
+                        compressed_job_submission: job_submission.compressed(),
+                    };
+                    [child_insertion.clone(), child_insertion]
+                })
+                .collect(),
+        })
+        .await?;
+    let child_states = [
+        JobState::Running,
+        JobState::Running,
+        JobState::Failed,
+        JobState::Cancelled,
+    ];
+    let child_updates: Vec<JobStateUpdate> = child_ids
+        .iter()
+        .zip(child_states.iter().cycle())
+        .filter(|(_, state)| **state != JobState::Running)
+        .map(|(child_id, state)| JobStateUpdate::new(*child_id, JobState::Running, *state))
+        .collect();
+    storage
+        .apply_tree_transition(TreeTransition {
+            updates: child_updates,
+            child_insertions: Vec::new(),
+        })
+        .await?;
+
+    let mut recoverable_jobs: Vec<(JobId, JobState, Option<JobLineage>)> = storage
+        .get_recoverable_jobs()
+        .await?
+        .into_iter()
+        .map(|context| (context.id, context.state.job_state(), context.lineage))
+        .collect();
+    recoverable_jobs.sort_by_key(|(job_id, ..)| job_id.get());
+    let mut expected_recoverable_jobs = Vec::new();
+    let mut expected_num_children: BTreeMap<(u64, &str), u64> = BTreeMap::new();
+    for (index, child_id) in child_ids.iter().enumerate() {
+        let parent_id = parent_ids[index / 2];
+        let state = child_states[index % child_states.len()];
+        if state == JobState::Running {
+            let lineage = JobLineage {
+                parent_id,
+                root_id: parent_id,
+            };
+            expected_recoverable_jobs.push((*child_id, state, Some(lineage)));
+        }
+        *expected_num_children
+            .entry((parent_id.get(), state.as_str()))
+            .or_default() += 1;
+    }
+    assert_eq!(recoverable_jobs, expected_recoverable_jobs);
+
+    let child_state_counts: BTreeMap<(u64, &str), u64> = storage
+        .count_children_by_state(&parent_ids)
+        .await?
+        .into_iter()
+        .map(|count| {
+            (
+                (count.parent_id.get(), count.state.as_str()),
+                count.num_children,
+            )
+        })
+        .collect();
+    assert_eq!(child_state_counts, expected_num_children);
+    assert_eq!(
+        storage.count_children_by_state(&child_ids[..1]).await?,
+        Vec::new()
+    );
     drop(storage);
     isolated_test_db.drop_database().await;
     Ok(())

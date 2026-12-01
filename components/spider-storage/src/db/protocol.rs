@@ -2,6 +2,7 @@ use std::net::IpAddr;
 
 use async_trait::async_trait;
 use spider_core::job::JobState;
+use spider_core::task::TerminationTaskDescriptor;
 use spider_core::types::id::ExecutionManagerId;
 use spider_core::types::id::JobId;
 use spider_core::types::id::ResourceGroupId;
@@ -25,9 +26,55 @@ use crate::job_submission::ValidatedJobSubmission;
 pub struct RecoverableJobContext {
     pub id: JobId,
     pub resource_group_id: ResourceGroupId,
-    pub state: JobState,
+    pub state: RecoverableJobState,
     pub submission: ValidatedJobSubmission,
-    pub outputs: Option<Vec<TaskOutput>>,
+
+    /// The job's parent and its tree's root, or [`None`] for a root.
+    pub lineage: Option<JobLineage>,
+}
+
+/// The state of a recoverable job, with the data that the state needs.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecoverableJobState {
+    Ready,
+    Running,
+    CommitReady {
+        commit_task: TerminationTaskDescriptor,
+        outputs: Vec<TaskOutput>,
+    },
+    CleanupReady {
+        cleanup_task: TerminationTaskDescriptor,
+    },
+}
+
+impl RecoverableJobState {
+    /// # Returns
+    ///
+    /// The job state.
+    #[must_use]
+    pub const fn job_state(&self) -> JobState {
+        match self {
+            Self::Ready => JobState::Ready,
+            Self::Running => JobState::Running,
+            Self::CommitReady { .. } => JobState::CommitReady,
+            Self::CleanupReady { .. } => JobState::CleanupReady,
+        }
+    }
+}
+
+/// The parent of a child job and the root of its tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobLineage {
+    pub parent_id: JobId,
+    pub root_id: JobId,
+}
+
+/// The number of child rows of one job in one state.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChildStateCount {
+    pub parent_id: JobId,
+    pub state: JobState,
+    pub num_children: u64,
 }
 
 /// One guarded job state update of a tree transition.
@@ -336,17 +383,47 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///
     /// # Returns
     ///
-    /// All persisted jobs in [`JobState::Ready`], [`JobState::Running`], [`JobState::CommitReady`],
-    /// or [`JobState::CleanupReady`] on success.
+    /// All persisted jobs in [`JobState::Ready`], [`JobState::Running`], [`JobState::CommitReady`]
+    /// or [`JobState::CleanupReady`], each with its parent and its tree's root, on success.
     ///
     /// # Errors
     ///
     /// Returns an error if:
     ///
+    /// * [`DbError::CorruptedDbState`] if a persisted job's row is corrupted:
+    ///   * Its submission is invalid.
+    ///   * It has only one of a parent and a root.
+    ///   * It is commit-ready without outputs.
+    ///   * It is commit-ready without a commit task, or cleanup-ready without a cleanup task.
     /// * [`DbError::TaskGraphDeserializationFailure`] if a persisted task graph is invalid.
     /// * [`DbError::ValueDeserializationFailure`] if persisted inputs or outputs are invalid.
     /// * [`DbError::Sql`] if a DB operation fails.
     async fn get_recoverable_jobs(&self) -> Result<Vec<RecoverableJobContext>, DbError>;
+
+    /// Counts the child rows of each job of `parent_ids` by state.
+    ///
+    /// This operation is not atomic: each batch of `parent_ids` is counted by its own statement, so
+    /// the counts of different batches may come from different snapshots of the database.
+    ///
+    /// # Parameters
+    ///
+    /// * `parent_ids` - The IDs of the jobs whose child rows to count.
+    ///
+    /// # Returns
+    ///
+    /// The number of child rows of each job of `parent_ids` in each state in which it has at least
+    /// one, on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`DbError::CorruptedDbState`] if the data in the DB is corrupted.
+    /// * [`DbError::Sql`] if a DB operation fails.
+    async fn count_children_by_state(
+        &self,
+        parent_ids: &[JobId],
+    ) -> Result<Vec<ChildStateCount>, DbError>;
 }
 
 /// Defines the storage interface for resource group management in the database.

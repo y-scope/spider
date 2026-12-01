@@ -38,6 +38,7 @@ use crate::cache::task::SharedTaskControlBlock;
 use crate::cache::task::SharedTerminationTaskControlBlock;
 use crate::cache::tree::EventReceivers;
 use crate::cache::tree::TreeControlBlock;
+use crate::db::ChildStateCount;
 use crate::db::DbError;
 use crate::db::DbStorage;
 use crate::db::ExecutionManagerLivenessManagement;
@@ -299,6 +300,35 @@ impl InternalJobOrchestration for MockDbConnector {
 
     async fn get_recoverable_jobs(&self) -> Result<Vec<RecoverableJobContext>, DbError> {
         Ok(Vec::new())
+    }
+
+    async fn count_children_by_state(
+        &self,
+        parent_ids: &[JobId],
+    ) -> Result<Vec<ChildStateCount>, DbError> {
+        let mut child_state_counts: Vec<ChildStateCount> = Vec::new();
+        for entry in self.parents.iter() {
+            let (child_id, parent_id) = (*entry.key(), *entry.value());
+            if !parent_ids.contains(&parent_id) {
+                continue;
+            }
+            let state = *self
+                .states
+                .get(&child_id)
+                .expect("every inserted child job should have a state");
+            match child_state_counts
+                .iter_mut()
+                .find(|count| count.parent_id == parent_id && count.state == state)
+            {
+                Some(count) => count.num_children += 1,
+                None => child_state_counts.push(ChildStateCount {
+                    parent_id,
+                    state,
+                    num_children: 1,
+                }),
+            }
+        }
+        Ok(child_state_counts)
     }
 }
 

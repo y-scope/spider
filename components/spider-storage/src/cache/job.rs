@@ -32,6 +32,7 @@ use crate::cache::tree::TreeEventKind;
 use crate::cache::tree::TreeEventOutcome;
 use crate::cache::tree::TreeNode;
 use crate::db::RecoverableJobContext;
+use crate::db::RecoverableJobState;
 use crate::inbound_queue::InboundQueueSender;
 use crate::job_submission::ValidatedJobSubmission;
 use crate::partial_mutation::PartialMutationGuard;
@@ -170,11 +171,6 @@ impl<
     ///
     /// Returns an error if:
     ///
-    /// * [`InternalError::UnexpectedJobState`] if `state` is not recoverable.
-    /// * [`InternalError::InvalidRecoverableJobContext`] if:
-    ///   * A commit-ready job doesn't have a commit task specified.
-    ///   * A commit-ready job doesn't have outputs ready.
-    ///   * A cleanup-ready job doesn't have a cleanup task specified.
     /// * Forwards [`TaskGraph::create`]'s return values on failure.
     pub async fn recover(
         recoverable_job_context: RecoverableJobContext,
@@ -186,57 +182,31 @@ impl<
         let RecoverableJobContext {
             id,
             resource_group_id,
-            state,
+            state: recoverable_state,
             submission,
-            outputs,
+            lineage: _,
         } = recoverable_job_context;
 
-        let (num_incomplete_tasks, task_graph) = match state {
-            JobState::Ready | JobState::Running => {
+        let state = recoverable_state.job_state();
+        let (num_incomplete_tasks, task_graph) = match recoverable_state {
+            RecoverableJobState::Ready | RecoverableJobState::Running => {
                 let num_tasks = submission.task_graph().get_num_tasks();
                 let task_graph = TaskGraph::create(submission).await?;
                 (num_tasks, task_graph)
             }
-            JobState::CommitReady => {
-                let Some(commit_task_descriptor) =
-                    submission.task_graph().get_commit_task_descriptor()
-                else {
-                    return Err(InternalError::InvalidRecoverableJobContext(String::from(
-                        "commit-ready job doesn't have a commit task specified",
-                    ))
-                    .into());
-                };
-                let Some(outputs) = outputs else {
-                    return Err(InternalError::InvalidRecoverableJobContext(String::from(
-                        "commit-ready job doesn't have outputs ready",
-                    ))
-                    .into());
-                };
+            RecoverableJobState::CommitReady {
+                commit_task,
+                outputs,
+            } => {
                 let task_graph = TaskGraph::recover_from_commit_ready(
-                    commit_task_descriptor,
+                    &commit_task,
                     submission.task_graph().get_cleanup_task_descriptor(),
                     outputs,
                 );
                 (0, task_graph)
             }
-            JobState::CleanupReady => {
-                let Some(cleanup_task_descriptor) =
-                    submission.task_graph().get_cleanup_task_descriptor()
-                else {
-                    return Err(InternalError::InvalidRecoverableJobContext(String::from(
-                        "cleanup-ready job doesn't have a cleanup task specified",
-                    ))
-                    .into());
-                };
-                let task_graph = TaskGraph::recover_from_cleanup_ready(cleanup_task_descriptor);
-                (0, task_graph)
-            }
-            other => {
-                return Err(InternalError::UnexpectedJobState {
-                    current: other,
-                    expected: JobState::Running,
-                }
-                .into());
+            RecoverableJobState::CleanupReady { cleanup_task } => {
+                (0, TaskGraph::recover_from_cleanup_ready(&cleanup_task))
             }
         };
 

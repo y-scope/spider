@@ -185,7 +185,7 @@ pub(super) const MAX_STATEMENT_PAYLOAD: u64 = 4 * 1024 * 1024;
 pub(super) const MAX_STATEMENT_OVERHEAD: u64 = 64 * 1024;
 
 /// The maximum number of IDs in one statement's `IN` list.
-const IN_LIST_MAX_IDS: usize = 500;
+pub(super) const IN_LIST_MAX_IDS: usize = 500;
 
 /// One guarded `UPDATE` statement of a tree transition: every row moves from the same state to the
 /// same state and gets the same error message.

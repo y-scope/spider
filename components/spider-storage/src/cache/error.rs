@@ -156,9 +156,6 @@ pub enum InternalError {
     #[error("job {job_id:?} is cached as {state}, but its tree no longer tracks it")]
     UntrackedLiveJob { job_id: JobId, state: JobState },
 
-    #[error("invalid recoverable job context: {0}")]
-    InvalidRecoverableJobContext(String),
-
     #[error(transparent)]
     WireError(#[from] WireError),
 
