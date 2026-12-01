@@ -7,7 +7,6 @@ use spider_core::types::io::SerializedTaskOutputs;
 use spider_core::types::io::TaskOutput;
 use sqlx::MySql;
 use sqlx::MySqlConnection;
-use sqlx::QueryBuilder;
 use sqlx::mysql::MySqlArguments;
 use sqlx::query::Query;
 
@@ -25,7 +24,6 @@ use crate::db::mariadb::mysql_error::MYSQL_ER_FK_CONSTRAINT;
 use crate::db::mariadb::mysql_error::has_mysql_error_number;
 use crate::db::mariadb::schema::JOBS_TABLE_NAME;
 use crate::db::mariadb::schema::STORAGE_FENCE_TABLE_NAME;
-use crate::db::mariadb::tree_transition::IN_LIST_MAX_IDS;
 use crate::job_submission::ValidatedCompressedJobSubmission;
 use crate::job_submission::ValidatedJobSubmission;
 
@@ -316,6 +314,10 @@ impl InternalJobOrchestration for MariaDbStorageConnector {
         &self,
         parent_ids: &[JobId],
     ) -> Result<Vec<ChildStateCount>, DbError> {
+        use sqlx::QueryBuilder;
+
+        use crate::db::mariadb::tree_transition::IN_LIST_MAX_IDS;
+
         const QUERY_PREFIX: &str = formatcp!(
             "SELECT `parent_id`, `state`, COUNT(*) AS `num_children` FROM `{table}` WHERE \
              `parent_id` IN (",

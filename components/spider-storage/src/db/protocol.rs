@@ -162,7 +162,7 @@ impl RecoverableJobState {
 }
 
 /// The parent of a child job and the root of its tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct JobLineage {
     pub parent_id: JobId,
     pub root_id: JobId,
@@ -483,7 +483,7 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     /// # Returns
     ///
     /// All persisted jobs in [`JobState::Ready`], [`JobState::Running`], [`JobState::CommitReady`]
-    /// or [`JobState::CleanupReady`], each with its parent and its tree's root, on success.
+    /// or [`JobState::CleanupReady`], each with its [`JobLineage`] if it is a child, on success.
     ///
     /// # Errors
     ///
@@ -494,8 +494,7 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///   * It has only one of a parent and a root.
     ///   * It is commit-ready without outputs.
     ///   * It is commit-ready without a commit task, or cleanup-ready without a cleanup task.
-    /// * [`DbError::TaskGraphDeserializationFailure`] if a persisted task graph is invalid.
-    /// * [`DbError::ValueDeserializationFailure`] if persisted inputs or outputs are invalid.
+    /// * [`DbError::ValueDeserializationFailure`] if persisted outputs are invalid.
     /// * [`DbError::Sql`] if a DB operation fails.
     async fn get_recoverable_jobs(&self) -> Result<Vec<RecoverableJobContext>, DbError>;
 
