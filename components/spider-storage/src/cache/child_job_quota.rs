@@ -141,24 +141,17 @@ impl ReportedChildren {
             .into_iter()
             .enumerate()
             .map(|(index, child)| {
-                let CompressedJobSubmission {
-                    compressed_serialized_task_graph,
-                    compressed_serialized_job_inputs,
-                } = child;
-                ValidatedJobSubmission::create_bounded(
-                    compressed_serialized_task_graph,
-                    compressed_serialized_job_inputs,
-                    max_decompressed_size,
-                )
-                .map_err(|source| match source {
-                    JobSubmissionError::DecompressedTooLarge { .. } => {
-                        ReportRejection::ChildDecompressedTooLarge {
-                            index,
-                            limit: max_decompressed_size,
+                ValidatedJobSubmission::create_bounded(child, max_decompressed_size).map_err(
+                    |source| match source {
+                        JobSubmissionError::DecompressedTooLarge { .. } => {
+                            ReportRejection::ChildDecompressedTooLarge {
+                                index,
+                                limit: max_decompressed_size,
+                            }
                         }
-                    }
-                    source => ReportRejection::InvalidChild { index, source },
-                })
+                        source => ReportRejection::InvalidChild { index, source },
+                    },
+                )
             })
             .collect()
     }
@@ -178,7 +171,7 @@ impl ReportedChildren {
 /// A report without children never takes the lock.
 #[derive(Default)]
 pub(super) struct ChildJobQuota {
-    committed_usage: Mutex<ChildJobUsage>,
+    applied_usage: Mutex<ChildJobUsage>,
 }
 
 impl ChildJobQuota {
@@ -189,7 +182,7 @@ impl ChildJobQuota {
     /// The guard of the quota's lock.
     pub(super) async fn lock(&self) -> ChildJobQuotaGuard<'_> {
         ChildJobQuotaGuard {
-            committed_usage: self.committed_usage.lock().await,
+            applied_usage: self.applied_usage.lock().await,
         }
     }
 }
@@ -203,9 +196,9 @@ impl ChildJobQuota {
     /// # Panics
     ///
     /// Panics if the quota is locked.
-    pub(super) fn committed_usage(&self) -> ChildJobUsage {
+    pub(super) fn applied_usage(&self) -> ChildJobUsage {
         *self
-            .committed_usage
+            .applied_usage
             .try_lock()
             .expect("the quota should be unlocked once its reports have ended")
     }
@@ -248,7 +241,7 @@ impl ChildJobQuota {
 /// * `'quota` - The lifetime of the locked quota.
 #[must_use = "dropping the guard unlocks the quota"]
 pub(super) struct ChildJobQuotaGuard<'quota> {
-    committed_usage: MutexGuard<'quota, ChildJobUsage>,
+    applied_usage: MutexGuard<'quota, ChildJobUsage>,
 }
 
 impl<'quota> ChildJobQuotaGuard<'quota> {
@@ -273,7 +266,7 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
         self,
         reported_children: ReportedChildren,
     ) -> Result<PreparedChildren<'quota>, CacheError> {
-        let usage = *self.committed_usage + reported_children.usage;
+        let usage = *self.applied_usage + reported_children.usage;
         if !usage.is_within_job_limits() {
             return Err(ReportRejection::JobChildrenTooLarge {
                 count: usage.count,
@@ -299,33 +292,35 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
         Ok(PreparedChildren {
             quota_guard: self,
             children,
+            usage_after_apply: usage,
         })
     }
 }
 
 /// The children that a success report prepared within its job's per-job child limits, with the lock
-/// of the job's [`ChildJobQuota`].
+/// of the job's [`ChildJobQuota`] and the usage of the job's children once they're applied.
 ///
 /// Dropping the prepared children unlocks the quota with nothing counted.
 ///
 /// # Type Parameters
 ///
 /// * `'quota` - The lifetime of the locked quota.
-#[must_use = "dropping the prepared children unlocks the quota"]
+#[must_use = "dropping the prepared children unlocks the quota without applying them"]
 pub(super) struct PreparedChildren<'quota> {
     quota_guard: ChildJobQuotaGuard<'quota>,
     children: Vec<PreparedChild>,
+    usage_after_apply: ChildJobUsage,
 }
 
 impl PreparedChildren<'_> {
-    /// Counts the children of a report whose task instance has succeeded against the job's limits
-    /// for as long as the job lives, and unlocks the quota.
+    /// Applies the children of a report whose task instance has succeeded: counts them against the
+    /// job's limits for as long as the job lives, and unlocks the quota.
     ///
     /// # Returns
     ///
     /// The prepared children, in report order, for the task to store.
-    pub(super) fn commit(mut self) -> Vec<PreparedChild> {
-        *self.quota_guard.committed_usage = self.usage_after_commit;
+    pub(super) fn apply(mut self) -> Vec<PreparedChild> {
+        *self.quota_guard.applied_usage = self.usage_after_apply;
         self.children
     }
 }
@@ -524,7 +519,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_committed_children_count_against_the_job_limits() -> anyhow::Result<()> {
+    async fn only_applied_children_count_against_the_job_limits() -> anyhow::Result<()> {
         let child_size = create_test_child_submission(0).size();
         let quota = ChildJobQuota::default();
 
@@ -558,17 +553,17 @@ mod tests {
             "an invalid child gave {:?}",
             result.err()
         );
-        assert_eq!(quota.committed_usage(), ChildJobUsage::default());
+        assert_eq!(quota.applied_usage(), ChildJobUsage::default());
 
-        let committed_children = quota
+        let applied_children = quota
             .lock()
             .await
             .prepare_children(reported_children(create_test_child_submissions(2)))
             .await?
-            .commit();
-        assert_eq!(committed_children.len(), 2);
+            .apply();
+        assert_eq!(applied_children.len(), 2);
         assert_eq!(
-            quota.committed_usage(),
+            quota.applied_usage(),
             ChildJobUsage {
                 count: 2,
                 size: 2 * child_size,
@@ -588,20 +583,19 @@ mod tests {
             .prepare_children(reported_children(create_test_child_submissions(2)))
             .await?;
         assert!(
-            quota.committed_usage.try_lock().is_err(),
+            quota.applied_usage.try_lock().is_err(),
             "the prepared children should keep the quota locked"
         );
 
         drop(prepared_children);
-        assert_eq!(quota.committed_usage(), ChildJobUsage::default());
+        assert_eq!(quota.applied_usage(), ChildJobUsage::default());
         Ok(())
     }
 
     #[tokio::test]
-    async fn children_over_a_job_limit_with_the_committed_ones_are_rejected() -> anyhow::Result<()>
-    {
+    async fn children_over_a_job_limit_with_the_applied_ones_are_rejected() -> anyhow::Result<()> {
         let child_size = create_test_child_submission(0).size();
-        for committed_usage in [
+        for applied_usage in [
             ChildJobUsage {
                 count: MAX_CHILDREN_PER_JOB - 1,
                 size: 0,
@@ -612,7 +606,7 @@ mod tests {
             },
         ] {
             let quota = ChildJobQuota {
-                committed_usage: Mutex::new(committed_usage),
+                applied_usage: Mutex::new(applied_usage),
             };
             let result = quota
                 .lock()
@@ -620,7 +614,7 @@ mod tests {
                 .prepare_children(reported_children(create_test_child_submissions(2)))
                 .await
                 .map(drop);
-            let over_limits = committed_usage
+            let over_limits = applied_usage
                 + ChildJobUsage {
                     count: 2,
                     size: 2 * child_size,
@@ -638,7 +632,7 @@ mod tests {
                 "children over a limit gave {:?}",
                 result.err()
             );
-            assert_eq!(quota.committed_usage(), committed_usage);
+            assert_eq!(quota.applied_usage(), applied_usage);
 
             drop(
                 quota
@@ -646,11 +640,11 @@ mod tests {
                     .await
                     .prepare_children(reported_children(create_test_child_submissions(1)))
                     .await?
-                    .commit(),
+                    .apply(),
             );
             assert_eq!(
-                quota.committed_usage(),
-                committed_usage
+                quota.applied_usage(),
+                applied_usage
                     + ChildJobUsage {
                         count: 1,
                         size: child_size,
@@ -748,7 +742,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_child_is_checked_against_the_decompressed_size_limit_whatever_the_job_committed()
+    async fn a_child_is_checked_against_the_decompressed_size_limit_whatever_the_job_applied()
     -> anyhow::Result<()> {
         let child_size = create_test_child_submission(0).size();
         let quota = ChildJobQuota::default();
@@ -758,7 +752,7 @@ mod tests {
                 .await
                 .prepare_children(reported_children(create_test_child_submissions(1)))
                 .await?
-                .commit(),
+                .apply(),
         );
 
         let compressed_serialized_task_graph =
@@ -792,7 +786,7 @@ mod tests {
             result.err()
         );
         assert_eq!(
-            quota.committed_usage(),
+            quota.applied_usage(),
             ChildJobUsage {
                 count: 1,
                 size: child_size,

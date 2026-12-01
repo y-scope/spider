@@ -322,7 +322,7 @@ impl TaskGraph {
 }
 
 /// A child job that a task's success report asks to create, validated and built into a task graph
-/// before the report reaches its job.
+/// after the report is admitted, while it holds the lock of its job's child job quota.
 pub struct PreparedChild {
     graph: TaskGraph,
     num_tasks: usize,
@@ -566,7 +566,7 @@ impl SharedTaskControlBlock {
         // NOTE: The following execution can only fail due to internal errors because the cache
         // state has already been updated.
         tcb.write_outputs(task_outputs).await?;
-        tcb.prepared_children = prepared_children.map_or_else(Vec::new, PreparedChildren::commit);
+        tcb.prepared_children = prepared_children.map_or_else(Vec::new, PreparedChildren::apply);
         hooks
             .hit(HookPoint::TaskSuccessBeforeSuccessorLock, context)
             .await?;

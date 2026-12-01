@@ -1665,7 +1665,7 @@ mod tests {
         );
         assert_eq!(tcb.num_prepared_children().await, 1);
         assert_eq!(
-            jcb.inner.child_job_quota.committed_usage(),
+            jcb.inner.child_job_quota.applied_usage(),
             ChildJobUsage {
                 count: 1,
                 size: create_test_child_submission(0).size(),
@@ -1769,7 +1769,7 @@ mod tests {
             "a stale report should unlock the quota"
         );
         assert_eq!(
-            jcb.inner.child_job_quota.committed_usage(),
+            jcb.inner.child_job_quota.applied_usage(),
             ChildJobUsage::default()
         );
         Ok(())
@@ -1813,7 +1813,7 @@ mod tests {
         );
         assert_eq!(tcb.num_prepared_children().await, 0);
         assert_eq!(
-            jcb.inner.child_job_quota.committed_usage(),
+            jcb.inner.child_job_quota.applied_usage(),
             ChildJobUsage::default()
         );
         Ok(())
@@ -1893,7 +1893,7 @@ mod tests {
         );
         assert_eq!(queued_tcb.num_prepared_children().await, 1);
         assert_eq!(
-            jcb.inner.child_job_quota.committed_usage(),
+            jcb.inner.child_job_quota.applied_usage(),
             ChildJobUsage {
                 count: 1,
                 size: create_test_child_submission(2).size(),
@@ -1969,7 +1969,7 @@ mod tests {
         );
         assert_eq!(tcb.num_prepared_children().await, 0);
         assert_eq!(
-            jcb.inner.child_job_quota.committed_usage(),
+            jcb.inner.child_job_quota.applied_usage(),
             ChildJobUsage::default()
         );
         let other_report = pin!(jcb.succeed_task_instance(
@@ -1986,7 +1986,7 @@ mod tests {
         );
         assert_eq!(other_tcb.num_prepared_children().await, 1);
         assert_eq!(
-            jcb.inner.child_job_quota.committed_usage(),
+            jcb.inner.child_job_quota.applied_usage(),
             ChildJobUsage {
                 count: 1,
                 size: create_test_child_submission(1).size(),

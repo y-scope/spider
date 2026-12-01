@@ -639,16 +639,8 @@ pub async fn create_test_prepared_child(input_byte: u8) -> PreparedChild {
 pub async fn create_test_prepared_child_from_submission(
     submission: CompressedJobSubmission,
 ) -> PreparedChild {
-    let CompressedJobSubmission {
-        compressed_serialized_task_graph,
-        compressed_serialized_job_inputs,
-    } = submission;
     PreparedChild::create(
-        ValidatedJobSubmission::create(
-            compressed_serialized_task_graph,
-            compressed_serialized_job_inputs,
-        )
-        .expect("the child's submission should be valid"),
+        ValidatedJobSubmission::create(submission).expect("the child's submission should be valid"),
     )
     .await
     .expect("child preparation should succeed")

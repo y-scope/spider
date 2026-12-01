@@ -11,6 +11,7 @@ use spider_core::task::TerminationTaskDescriptor;
 use spider_core::task::ValueTypeDescriptor;
 use spider_core::types::io::TaskGraphInput;
 use spider_core::types::io::TaskGraphInputBuilder;
+use spider_storage::job_submission::CompressedJobSubmission;
 use spider_storage::job_submission::ValidatedJobSubmission;
 
 /// The submitted task graph type from spider-core.
@@ -56,12 +57,13 @@ pub fn create_validated_submission(
     task_graph: SubmittedTaskGraph,
     task_graph_input: TaskGraphInput,
 ) -> ValidatedJobSubmission {
-    let compressed_task_graph =
-        compress_task_graph(&task_graph).expect("task graph compression should succeed");
-    let compressed_inputs =
-        compress_job_inputs(&task_graph_input).expect("input compression should succeed");
-    ValidatedJobSubmission::create(compressed_task_graph, compressed_inputs)
-        .expect("job submission should be valid")
+    ValidatedJobSubmission::create(CompressedJobSubmission {
+        compressed_serialized_task_graph: compress_task_graph(&task_graph)
+            .expect("task graph compression should succeed"),
+        compressed_serialized_job_inputs: compress_job_inputs(&task_graph_input)
+            .expect("input compression should succeed"),
+    })
+    .expect("job submission should be valid")
 }
 
 /// # Returns

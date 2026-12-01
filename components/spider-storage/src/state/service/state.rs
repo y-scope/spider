@@ -189,10 +189,10 @@ impl<
         compressed_serialized_task_graph: Vec<u8>,
         compressed_serialized_task_graph_input: Vec<u8>,
     ) -> Result<JobId, StorageServerError> {
-        let job_submission = ValidatedJobSubmission::create(
+        let job_submission = ValidatedJobSubmission::create(CompressedJobSubmission {
             compressed_serialized_task_graph,
-            compressed_serialized_task_graph_input,
-        )
+            compressed_serialized_job_inputs: compressed_serialized_task_graph_input,
+        })
         .map_err(|e| StorageServerError::BadRequest(e.to_string()))?;
 
         let this = self.clone();
@@ -461,8 +461,8 @@ impl<
     ///
     /// A report may be rejected instead:
     ///
-    /// * A report is rejected if it breaks a limit of [`crate::limits`], if a child fails to decode
-    ///   or build, or if its number of outputs doesn't match its task's.
+    /// * A report is rejected if it breaks a limit of [`crate::limits`], if a child fails to
+    ///   decode, or if its number of outputs doesn't match its task's.
     /// * A rejected report fails its task instance (see [`Self::fail_task_instance`]).
     /// * The call still succeeds, with the job state after the failure, so the caller isn't told
     ///   that the report was rejected.

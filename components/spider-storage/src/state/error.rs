@@ -54,7 +54,7 @@ impl StorageServerError {
 impl From<CacheError> for StorageServerError {
     fn from(error: CacheError) -> Self {
         match error {
-            CacheError::ServiceStopping => Self::Stopping("a job tree refused an event".to_owned()),
+            CacheError::ServiceStopping => Self::Stopping("the service is stopping".to_owned()),
             error => Self::Cache(error),
         }
     }
