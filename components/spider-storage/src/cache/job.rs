@@ -202,12 +202,26 @@ impl<
                 let task_graph = TaskGraph::create(submission).await?;
                 (num_tasks, task_graph)
             }
+            RecoverableJobState::BlockingOnChildren { outputs } => {
+                let task_graph = TaskGraph::recover_without_regular_tasks(
+                    submission
+                        .task_graph()
+                        .get_commit_task_descriptor()
+                        .cloned(),
+                    submission
+                        .task_graph()
+                        .get_cleanup_task_descriptor()
+                        .cloned(),
+                    outputs,
+                );
+                (0, task_graph)
+            }
             RecoverableJobState::CommitReady {
                 commit_task,
                 outputs,
             } => {
-                let task_graph = TaskGraph::recover_from_commit_ready(
-                    commit_task,
+                let task_graph = TaskGraph::recover_without_regular_tasks(
+                    Some(commit_task),
                     submission
                         .task_graph()
                         .get_cleanup_task_descriptor()

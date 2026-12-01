@@ -409,7 +409,10 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
         })
         .collect();
     recoverable_jobs.sort_by_key(|(job_id, ..)| job_id.get());
-    let mut expected_recoverable_jobs = Vec::new();
+    let mut expected_recoverable_jobs: Vec<_> = parent_ids
+        .iter()
+        .map(|parent_id| (*parent_id, JobState::BlockingOnChildren, None))
+        .collect();
     let mut expected_num_children: BTreeMap<(u64, &str), u64> = BTreeMap::new();
     for (index, child_id) in child_ids.iter().enumerate() {
         let parent_id = parent_ids[index / 2];

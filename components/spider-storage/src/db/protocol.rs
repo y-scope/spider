@@ -22,6 +22,7 @@ use crate::job_submission::ValidatedJobSubmission;
 ///
 /// * [`JobState::Ready`]
 /// * [`JobState::Running`]
+/// * [`JobState::BlockingOnChildren`]
 /// * [`JobState::CommitReady`]
 /// * [`JobState::CleanupReady`]
 pub struct RecoverableJobContext {
@@ -50,7 +51,7 @@ impl RecoverableJobContext {
     ///
     /// * [`DbError::CorruptedDbState`] if:
     ///   * `state` is not recoverable.
-    ///   * The job is commit-ready without outputs.
+    ///   * The job blocks on its children or is commit-ready without outputs.
     ///   * The job is commit-ready without a commit task, or cleanup-ready without a cleanup task.
     pub fn create(
         id: JobId,
@@ -65,6 +66,10 @@ impl RecoverableJobContext {
         let state = match state {
             JobState::Ready => RecoverableJobState::Ready,
             JobState::Running => RecoverableJobState::Running,
+            JobState::BlockingOnChildren => RecoverableJobState::BlockingOnChildren {
+                outputs: outputs
+                    .ok_or_else(|| corrupted("blocks on its children without outputs"))?,
+            },
             JobState::CommitReady => RecoverableJobState::CommitReady {
                 commit_task: task_graph
                     .get_commit_task_descriptor()
@@ -78,10 +83,7 @@ impl RecoverableJobContext {
                     .cloned()
                     .ok_or_else(|| corrupted("is cleanup-ready without a cleanup task"))?,
             },
-            state @ (JobState::BlockingOnChildren
-            | JobState::Succeeded
-            | JobState::Failed
-            | JobState::Cancelled) => {
+            state @ (JobState::Succeeded | JobState::Failed | JobState::Cancelled) => {
                 return Err(corrupted(&format!("is loaded for recovery while {state}")));
             }
         };
@@ -138,6 +140,9 @@ impl RecoverableJobContext {
 pub enum RecoverableJobState {
     Ready,
     Running,
+    BlockingOnChildren {
+        outputs: Vec<TaskOutput>,
+    },
     CommitReady {
         commit_task: TerminationTaskDescriptor,
         outputs: Vec<TaskOutput>,
@@ -156,6 +161,7 @@ impl RecoverableJobState {
         match self {
             Self::Ready => JobState::Ready,
             Self::Running => JobState::Running,
+            Self::BlockingOnChildren { .. } => JobState::BlockingOnChildren,
             Self::CommitReady { .. } => JobState::CommitReady,
             Self::CleanupReady { .. } => JobState::CleanupReady,
         }
@@ -482,8 +488,9 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///
     /// # Returns
     ///
-    /// All persisted jobs in [`JobState::Ready`], [`JobState::Running`], [`JobState::CommitReady`]
-    /// or [`JobState::CleanupReady`], each with its [`JobLineage`] if it is a child, on success.
+    /// All persisted jobs in [`JobState::Ready`], [`JobState::Running`],
+    /// [`JobState::BlockingOnChildren`], [`JobState::CommitReady`] or [`JobState::CleanupReady`],
+    /// each with its [`JobLineage`] if it is a child, on success.
     ///
     /// # Errors
     ///
@@ -492,7 +499,7 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     /// * [`DbError::CorruptedDbState`] if a persisted job's row is corrupted:
     ///   * Its submission is invalid.
     ///   * It has only one of a parent and a root.
-    ///   * It is commit-ready without outputs.
+    ///   * It blocks on its children or is commit-ready without outputs.
     ///   * It is commit-ready without a commit task, or cleanup-ready without a cleanup task.
     /// * [`DbError::ValueDeserializationFailure`] if persisted outputs are invalid.
     /// * [`DbError::Sql`] if a DB operation fails.
@@ -837,6 +844,10 @@ mod tests {
             (JobState::Ready, RecoverableJobState::Ready),
             (JobState::Running, RecoverableJobState::Running),
             (
+                JobState::BlockingOnChildren,
+                RecoverableJobState::BlockingOnChildren { outputs: outputs() },
+            ),
+            (
                 JobState::CommitReady,
                 RecoverableJobState::CommitReady {
                     commit_task: termination_task("commit"),
@@ -867,6 +878,12 @@ mod tests {
     fn a_context_in_an_unrecoverable_state_or_without_the_data_of_its_state_is_rejected() {
         for (state, submission, outputs, expected_message) in [
             (
+                JobState::BlockingOnChildren,
+                submission(),
+                None,
+                "blocks on its children without outputs".to_owned(),
+            ),
+            (
                 JobState::CommitReady,
                 submission(),
                 None,
@@ -883,15 +900,6 @@ mod tests {
                 submission_without_termination_tasks(),
                 Some(outputs()),
                 "is cleanup-ready without a cleanup task".to_owned(),
-            ),
-            (
-                JobState::BlockingOnChildren,
-                submission(),
-                Some(outputs()),
-                format!(
-                    "is loaded for recovery while {}",
-                    JobState::BlockingOnChildren
-                ),
             ),
             (
                 JobState::Succeeded,
@@ -937,6 +945,10 @@ mod tests {
         for (state, expected) in [
             (RecoverableJobState::Ready, JobState::Ready),
             (RecoverableJobState::Running, JobState::Running),
+            (
+                RecoverableJobState::BlockingOnChildren { outputs: outputs() },
+                JobState::BlockingOnChildren,
+            ),
             (
                 RecoverableJobState::CommitReady {
                     commit_task: termination_task("commit"),

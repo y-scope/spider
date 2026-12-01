@@ -297,10 +297,12 @@ impl InternalJobOrchestration for MariaDbStorageConnector {
             "SELECT `id`, `resource_group_id`, `state`, `compressed_serialized_task_graph`, \
              `compressed_serialized_job_inputs`, `serialized_job_outputs`, `parent_id`, `root_id` \
              FROM `{table}` WHERE `state` IN \
-             ('{ready_state}','{running_state}','{commit_ready_state}','{cleanup_ready_state}');",
+             ('{ready_state}','{running_state}','{blocking_on_children_state}','\
+             {commit_ready_state}','{cleanup_ready_state}');",
             table = JOBS_TABLE_NAME,
             ready_state = JobState::Ready.as_str(),
             running_state = JobState::Running.as_str(),
+            blocking_on_children_state = JobState::BlockingOnChildren.as_str(),
             commit_ready_state = JobState::CommitReady.as_str(),
             cleanup_ready_state = JobState::CleanupReady.as_str(),
         );
@@ -544,6 +546,15 @@ mod tests {
                 RecoverableJobState::Ready,
             ),
             (
+                "a blocking child",
+                row(JobState::BlockingOnChildren),
+                Some(JobLineage {
+                    parent_id: JobId::from(2),
+                    root_id: JobId::from(1),
+                }),
+                RecoverableJobState::BlockingOnChildren { outputs: outputs() },
+            ),
+            (
                 "a commit-ready child",
                 row(JobState::CommitReady),
                 Some(JobLineage {
@@ -582,6 +593,13 @@ mod tests {
                     ..row(JobState::Running)
                 },
                 "has the root `1` but no parent",
+            ),
+            (
+                RecoverableJobRowProjection {
+                    serialized_job_outputs: None,
+                    ..row(JobState::BlockingOnChildren)
+                },
+                "blocks on its children without outputs",
             ),
             (
                 RecoverableJobRowProjection {
