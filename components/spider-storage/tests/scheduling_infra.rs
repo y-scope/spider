@@ -70,6 +70,7 @@
 //! `AsyncFnOnce() -> DbConnectorType`, so the same tests can be rerun with a real DB connector
 //! later.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
@@ -193,8 +194,8 @@ impl InternalJobOrchestration for NoopDbConnector {
     async fn count_children_by_state(
         &self,
         _parent_ids: &[JobId],
-    ) -> Result<Vec<ChildStateCount>, DbError> {
-        Ok(Vec::new())
+    ) -> Result<HashMap<JobId, Vec<ChildStateCount>>, DbError> {
+        Ok(HashMap::new())
     }
 }
 

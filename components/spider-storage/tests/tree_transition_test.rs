@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use spider_core::job::JobState;
 use spider_core::types::id::JobId;
@@ -426,21 +427,21 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
     }
     assert_eq!(recoverable_jobs, expected_recoverable_jobs);
 
-    let child_state_counts: BTreeMap<(u64, &str), u64> = storage
-        .count_children_by_state(&parent_ids)
+    let mut child_state_counts: Vec<((u64, &str), u64)> = storage
+        .count_children_by_state(&[parent_ids.as_slice(), &parent_ids[..1]].concat())
         .await?
         .into_iter()
-        .map(|count| {
-            (
-                (count.parent_id.get(), count.state.as_str()),
-                count.num_children,
-            )
-        })
+        .flat_map(|(parent_id, counts)| counts.into_iter().map(move |count| (parent_id, count)))
+        .map(|(parent_id, count)| ((parent_id.get(), count.state.as_str()), count.num_children))
         .collect();
-    assert_eq!(child_state_counts, expected_num_children);
+    child_state_counts.sort_unstable();
+    assert_eq!(
+        child_state_counts,
+        expected_num_children.into_iter().collect::<Vec<_>>()
+    );
     assert_eq!(
         storage.count_children_by_state(&child_ids[..1]).await?,
-        Vec::new()
+        HashMap::new()
     );
     drop(storage);
     isolated_test_db.drop_database().await;

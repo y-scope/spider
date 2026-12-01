@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
 use const_format::formatcp;
 use spider_core::job::JobState;
@@ -313,7 +315,7 @@ impl InternalJobOrchestration for MariaDbStorageConnector {
     async fn count_children_by_state(
         &self,
         parent_ids: &[JobId],
-    ) -> Result<Vec<ChildStateCount>, DbError> {
+    ) -> Result<HashMap<JobId, Vec<ChildStateCount>>, DbError> {
         use sqlx::QueryBuilder;
 
         use crate::db::mariadb::tree_transition::IN_LIST_MAX_IDS;
@@ -324,8 +326,12 @@ impl InternalJobOrchestration for MariaDbStorageConnector {
             table = JOBS_TABLE_NAME,
         );
 
-        let mut child_state_counts = Vec::new();
-        for parent_id_chunk in parent_ids.chunks(IN_LIST_MAX_IDS) {
+        let mut unique_parent_ids = parent_ids.to_vec();
+        unique_parent_ids.sort_unstable_by_key(JobId::get);
+        unique_parent_ids.dedup();
+
+        let mut child_state_counts: HashMap<JobId, Vec<ChildStateCount>> = HashMap::new();
+        for parent_id_chunk in unique_parent_ids.chunks(IN_LIST_MAX_IDS) {
             let mut query_builder = QueryBuilder::<MySql>::new(QUERY_PREFIX);
             let mut separated_parent_ids = query_builder.separated(",");
             for parent_id in parent_id_chunk {
@@ -334,16 +340,17 @@ impl InternalJobOrchestration for MariaDbStorageConnector {
             query_builder.push(") GROUP BY `parent_id`, `state`;");
             // A prepared statement that the database first planned against a small table can run
             // the same query many times slower.
-            child_state_counts.extend(
-                query_builder
-                    .build_query_as::<ChildStateCountRowProjection>()
-                    .persistent(false)
-                    .fetch_all(&self.pool)
-                    .await?
-                    .into_iter()
-                    .map(ChildStateCount::try_from)
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
+            let rows = query_builder
+                .build_query_as::<ChildStateCountRowProjection>()
+                .persistent(false)
+                .fetch_all(&self.pool)
+                .await?;
+            for row in rows {
+                child_state_counts
+                    .entry(row.parent_id)
+                    .or_default()
+                    .push(ChildStateCount::try_from(row)?);
+            }
         }
         Ok(child_state_counts)
     }
@@ -368,7 +375,6 @@ impl TryFrom<ChildStateCountRowProjection> for ChildStateCount {
             ))
         })?;
         Ok(Self {
-            parent_id: row.parent_id,
             state: row.state,
             num_children,
         })

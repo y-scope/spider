@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::IpAddr;
 
 use async_trait::async_trait;
@@ -168,10 +169,9 @@ pub struct JobLineage {
     pub root_id: JobId,
 }
 
-/// The number of child rows of one job in one state.
+/// The number of child rows of a job in one state.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChildStateCount {
-    pub parent_id: JobId,
     pub state: JobState,
     pub num_children: u64,
 }
@@ -509,19 +509,20 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///
     /// # Returns
     ///
-    /// The number of child rows of each job of `parent_ids` in each state in which it has at least
-    /// one, on success.
+    /// A map from each job of `parent_ids` that has child rows to the number of its child rows in
+    /// each state in which it has at least one, on success. A job without child rows has no entry,
+    /// and a job given more than once is counted once.
     ///
     /// # Errors
     ///
     /// Returns an error if:
     ///
-    /// * [`DbError::CorruptedDbState`] if the data in the DB is corrupted.
+    /// * [`DbError::CorruptedDbState`] if a job has a negative number of child rows in a state.
     /// * [`DbError::Sql`] if a DB operation fails.
     async fn count_children_by_state(
         &self,
         parent_ids: &[JobId],
-    ) -> Result<Vec<ChildStateCount>, DbError>;
+    ) -> Result<HashMap<JobId, Vec<ChildStateCount>>, DbError>;
 }
 
 /// Defines the storage interface for resource group management in the database.

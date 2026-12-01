@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -305,8 +306,8 @@ impl InternalJobOrchestration for MockDbConnector {
     async fn count_children_by_state(
         &self,
         parent_ids: &[JobId],
-    ) -> Result<Vec<ChildStateCount>, DbError> {
-        let mut child_state_counts: Vec<ChildStateCount> = Vec::new();
+    ) -> Result<HashMap<JobId, Vec<ChildStateCount>>, DbError> {
+        let mut child_state_counts: HashMap<JobId, Vec<ChildStateCount>> = HashMap::new();
         for entry in self.parents.iter() {
             let (child_id, parent_id) = (*entry.key(), *entry.value());
             if !parent_ids.contains(&parent_id) {
@@ -316,13 +317,10 @@ impl InternalJobOrchestration for MockDbConnector {
                 .states
                 .get(&child_id)
                 .expect("every inserted child job should have a state");
-            match child_state_counts
-                .iter_mut()
-                .find(|count| count.parent_id == parent_id && count.state == state)
-            {
+            let counts = child_state_counts.entry(parent_id).or_default();
+            match counts.iter_mut().find(|count| count.state == state) {
                 Some(count) => count.num_children += 1,
-                None => child_state_counts.push(ChildStateCount {
-                    parent_id,
+                None => counts.push(ChildStateCount {
                     state,
                     num_children: 1,
                 }),
