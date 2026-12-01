@@ -171,6 +171,7 @@ impl<
     ///
     /// Returns an error if:
     ///
+    /// * [`InternalError::UnrecoverableChildJob`] if the job is a child.
     /// * Forwards [`TaskGraph::create`]'s return values on failure.
     pub async fn recover(
         recoverable_job_context: RecoverableJobContext,
@@ -179,8 +180,15 @@ impl<
         hooks: TestHooks,
         tree: TreeControlBlock,
     ) -> Result<Self, CacheError> {
-        let (id, resource_group_id, recoverable_state, submission, _) =
+        let (id, resource_group_id, recoverable_state, submission, lineage) =
             recoverable_job_context.into_parts();
+        if let Some(lineage) = lineage {
+            return Err(InternalError::UnrecoverableChildJob {
+                job_id: id,
+                lineage,
+            }
+            .into());
+        }
 
         let state = recoverable_state.job_state();
         let (num_incomplete_tasks, task_graph) = match recoverable_state {
@@ -1426,15 +1434,23 @@ mod tests {
     use spider_core::job::JobState;
     use spider_core::types::id::JobId;
 
+    use spider_utils::shutdown::ShutdownHandle;
+
     use super::*;
     use crate::cache::error::CacheError;
     use crate::cache::error::InternalError;
+    use crate::db::JobLineage;
+    use crate::job_submission::create_validated_submission;
     use crate::limits::MAX_CHILDREN_PER_JOB;
     use crate::limits::MAX_JOB_CHILDREN_SIZE;
+    use crate::state::test_utils::MockInboundQueueSender;
+    use crate::state::test_utils::MockTaskInstancePoolConnector;
     use crate::state::test_utils::create_test_child_submission_with_independent_tasks;
     use crate::state::test_utils::create_test_jcb;
     use crate::state::test_utils::create_test_jcb_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
+    use crate::state::test_utils::create_test_task_graph;
+    use crate::state::test_utils::create_test_task_graph_input;
 
     const JOB_ID: JobId = JobId::from(1);
 
@@ -1635,6 +1651,44 @@ mod tests {
             );
             drop(execution_state);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recover_rejects_a_child_job() -> anyhow::Result<()> {
+        const PARENT_ID: JobId = JobId::from(2);
+        const CHILD_ID: JobId = JobId::from(3);
+
+        let context = RecoverableJobContext::create(
+            CHILD_ID,
+            ResourceGroupId::random(),
+            JobState::Running,
+            create_validated_submission(create_test_task_graph(), create_test_task_graph_input()),
+            None,
+            Some(JobLineage {
+                parent_id: PARENT_ID,
+                root_id: JOB_ID,
+            }),
+        )?;
+        let (tree, _receivers) = TreeControlBlock::new(ShutdownHandle::new());
+        let error = SharedJobControlBlock::recover(
+            context,
+            MockInboundQueueSender,
+            MockTaskInstancePoolConnector,
+            TestHooks::default(),
+            tree,
+        )
+        .await
+        .err();
+        assert!(
+            matches!(
+                &error,
+                Some(CacheError::Internal(InternalError::UnrecoverableChildJob { job_id, lineage }))
+                    if *job_id == CHILD_ID
+                        && *lineage == JobLineage { parent_id: PARENT_ID, root_id: JOB_ID }
+            ),
+            "got {error:?}"
+        );
         Ok(())
     }
 
