@@ -194,14 +194,14 @@ impl<
                 outputs,
             } => {
                 let task_graph = TaskGraph::recover_from_commit_ready(
-                    &commit_task,
-                    submission.task_graph().get_cleanup_task_descriptor(),
+                    commit_task,
+                    submission.task_graph().get_cleanup_task_descriptor().cloned(),
                     outputs,
                 );
                 (0, task_graph)
             }
             RecoverableJobState::CleanupReady { cleanup_task } => {
-                (0, TaskGraph::recover_from_cleanup_ready(&cleanup_task))
+                (0, TaskGraph::recover_from_cleanup_ready(cleanup_task))
             }
         };
 
