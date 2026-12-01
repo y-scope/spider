@@ -203,7 +203,10 @@ impl<
             } => {
                 let task_graph = TaskGraph::recover_from_commit_ready(
                     commit_task,
-                    submission.task_graph().get_cleanup_task_descriptor().cloned(),
+                    submission
+                        .task_graph()
+                        .get_cleanup_task_descriptor()
+                        .cloned(),
                     outputs,
                 );
                 (0, task_graph)
@@ -1433,7 +1436,6 @@ impl<
 mod tests {
     use spider_core::job::JobState;
     use spider_core::types::id::JobId;
-
     use spider_utils::shutdown::ShutdownHandle;
 
     use super::*;

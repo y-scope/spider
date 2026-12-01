@@ -885,7 +885,10 @@ mod tests {
                 JobState::BlockingOnChildren,
                 submission(),
                 Some(outputs()),
-                format!("is loaded for recovery while {}", JobState::BlockingOnChildren),
+                format!(
+                    "is loaded for recovery while {}",
+                    JobState::BlockingOnChildren
+                ),
             ),
             (
                 JobState::Succeeded,
