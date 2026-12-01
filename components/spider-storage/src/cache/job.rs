@@ -810,6 +810,8 @@ impl<
     ///   order they reach it.
     /// * The report is admitted if the job is still running and the task instance can still succeed
     ///   with it.
+    /// * If the task has already terminated, the task instance is removed from the instance pool,
+    ///   as it is for a report without children.
     /// * The children are checked against the job's per-job child limits.
     /// * The children are decoded on the blocking pool, then built.
     ///
@@ -823,8 +825,9 @@ impl<
     ///
     /// * [`ReportRejection::TooDeep`] if the children would be deeper than [`MAX_DEPTH`].
     /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
-    /// * Forwards [`SharedTaskControlBlock::ensure_task_instance_succeedable`]'s return values on
-    ///   failure.
+    /// * Forwards
+    ///   [`SharedTaskControlBlock::ensure_task_instance_succeedable_or_remove_if_terminated`]'s
+    ///   return values on failure.
     /// * Forwards [`JobControlBlock::hit_hook`]'s return values on failure.
     /// * Forwards [`ChildJobQuotaGuard::prepare_children`]'s return values on failure.
     ///
@@ -848,8 +851,11 @@ impl<
         }
         let child_job_quota_guard = jcb.child_job_quota.lock().await;
         let job = jcb.job_execution_state.read_running().await?;
-        tcb.ensure_task_instance_succeedable(task_instance_id, task_outputs.len())
-            .await?;
+        tcb.ensure_task_instance_succeedable_or_remove_if_terminated(
+            task_instance_id,
+            task_outputs.len(),
+        )
+        .await?;
         drop(job);
         jcb.hit_hook(
             HookPoint::TaskSuccessBeforeChildrenBuild,
@@ -1539,7 +1545,6 @@ mod tests {
     use std::pin::pin;
 
     use spider_core::job::JobState;
-    #[cfg(feature = "test-hooks")]
     use spider_core::task::ExecutionPolicy;
     use spider_core::types::id::JobId;
 
@@ -1552,7 +1557,6 @@ mod tests {
     use crate::state::test_utils::create_test_child_submission;
     use crate::state::test_utils::create_test_child_submission_with_independent_tasks;
     use crate::state::test_utils::create_test_jcb;
-    #[cfg(feature = "test-hooks")]
     use crate::state::test_utils::create_test_jcb_with_execution_policy;
     use crate::state::test_utils::create_test_jcb_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
@@ -1992,6 +1996,68 @@ mod tests {
                 size: create_test_child_submission(1).size(),
             }
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_report_stale_once_another_instance_of_its_task_succeeds_consumes_its_instance_id()
+    -> anyhow::Result<()> {
+        const SUCCEEDED_TASK_INSTANCE_ID: TaskInstanceId = 1;
+        const STALE_TASK_INSTANCE_ID: TaskInstanceId = 2;
+
+        for children in [vec![create_test_child_submission(0)], Vec::new()] {
+            let (jcb, _receivers) = create_test_jcb_with_execution_policy(
+                JOB_ID,
+                2,
+                &ExecutionPolicy {
+                    max_num_instances: 2,
+                    ..ExecutionPolicy::default()
+                },
+            )
+            .await;
+            jcb.apply_tree_state(JobState::Ready, JobState::Running)
+                .await?;
+            register_test_task_instance(&jcb, 0, SUCCEEDED_TASK_INSTANCE_ID).await?;
+            register_test_task_instance(&jcb, 0, STALE_TASK_INSTANCE_ID).await?;
+            let succeeded_report = pin!(jcb.succeed_task_instance(
+                SUCCEEDED_TASK_INSTANCE_ID,
+                0,
+                create_test_checked_success_report(vec![vec![0u8; 4]], Vec::new()),
+            ));
+            assert_eq!(
+                tokio::time::timeout(WAIT_TIMEOUT, succeeded_report).await??,
+                JobState::Running
+            );
+
+            let num_children = children.len();
+            let stale_report = || {
+                jcb.succeed_task_instance(
+                    STALE_TASK_INSTANCE_ID,
+                    0,
+                    create_test_checked_success_report(vec![vec![0u8; 4]], children.clone()),
+                )
+            };
+            let result = tokio::time::timeout(WAIT_TIMEOUT, pin!(stale_report())).await?;
+            assert!(
+                matches!(
+                    result,
+                    Err(CacheError::StaleState(
+                        StaleStateError::TaskAlreadyTerminated(TaskState::Succeeded)
+                    ))
+                ),
+                "the stale report with {num_children} children gave {result:?}"
+            );
+            let result = tokio::time::timeout(WAIT_TIMEOUT, pin!(stale_report())).await?;
+            assert!(
+                matches!(
+                    result,
+                    Err(CacheError::StaleState(
+                        StaleStateError::InvalidTaskInstanceId
+                    ))
+                ),
+                "the resend of the stale report with {num_children} children gave {result:?}"
+            );
+        }
         Ok(())
     }
 
