@@ -465,7 +465,7 @@ impl<
     /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
     /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
     /// * Forwards [`Self::prepare_children`]'s return values on failure.
-    /// * Forwards [`Self::commit_task_instance_success`]'s return values on failure.
+    /// * Forwards [`Self::apply_task_instance_success`]'s return values on failure.
     pub async fn succeed_task_instance(
         &self,
         task_instance_id: TaskInstanceId,
@@ -489,7 +489,7 @@ impl<
                     .await?,
             )
         };
-        self.commit_task_instance_success(task_instance_id, &tcb, task_outputs, prepared_children)
+        self.apply_task_instance_success(task_instance_id, &tcb, task_outputs, prepared_children)
             .await
     }
 
@@ -881,7 +881,7 @@ impl<
     /// * Forwards [`InboundQueueSender::send_task_ready`]'s return values on failure.
     /// * Forwards [`TaskGraph::read_output_payloads`]'s return values on failure.
     /// * Forwards [`Self::submit_event_and_wait_for_reply`]'s return values on failure.
-    async fn commit_task_instance_success(
+    async fn apply_task_instance_success(
         &self,
         task_instance_id: TaskInstanceId,
         tcb: &SharedTaskControlBlock,
