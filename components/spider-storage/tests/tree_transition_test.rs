@@ -399,16 +399,6 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
         })
         .await?;
 
-    let mut recoverable_jobs: Vec<(JobId, JobState, Option<JobLineage>)> = storage
-        .get_recoverable_jobs()
-        .await?
-        .into_iter()
-        .map(|context| {
-            let (id, _, state, _, lineage) = context.into_parts();
-            (id, state.job_state(), lineage)
-        })
-        .collect();
-    recoverable_jobs.sort_by_key(|(job_id, ..)| job_id.get());
     let mut expected_recoverable_jobs: Vec<_> = parent_ids
         .iter()
         .map(|parent_id| (*parent_id, JobState::BlockingOnChildren, None))
@@ -428,7 +418,7 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
             .entry((parent_id.get(), state.as_str()))
             .or_default() += 1;
     }
-    assert_eq!(recoverable_jobs, expected_recoverable_jobs);
+    assert_eq!(recoverable_jobs(&storage).await?, expected_recoverable_jobs);
 
     let mut child_state_counts: Vec<((u64, &str), u64)> = storage
         .count_children_by_state(&[parent_ids.as_slice(), &parent_ids[..1]].concat())
@@ -545,4 +535,30 @@ async fn register_jobs(
         );
     }
     job_ids
+}
+
+/// # Returns
+///
+/// The ID, the state and the lineage of each recoverable job of `storage`, by ascending ID, on
+/// success.
+///
+/// # Errors
+///
+/// Returns an error if:
+///
+/// * Forwards [`InternalJobOrchestration::get_recoverable_jobs`]'s return values on failure.
+async fn recoverable_jobs(
+    storage: &MariaDbStorageConnector,
+) -> Result<Vec<(JobId, JobState, Option<JobLineage>)>, DbError> {
+    let mut recoverable_jobs: Vec<(JobId, JobState, Option<JobLineage>)> = storage
+        .get_recoverable_jobs()
+        .await?
+        .into_iter()
+        .map(|context| {
+            let (id, _, state, _, lineage) = context.into_parts();
+            (id, state.job_state(), lineage)
+        })
+        .collect();
+    recoverable_jobs.sort_by_key(|(job_id, ..)| job_id.get());
+    Ok(recoverable_jobs)
 }

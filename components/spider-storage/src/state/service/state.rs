@@ -987,34 +987,6 @@ impl<
         Ok(())
     }
 
-    /// Inserts the control blocks of the non-terminal jobs of `tree`, a recovered tree, into the
-    /// cache, and spawns into the service's task tracker the tree's committer.
-    ///
-    /// The caller must run before the service serves requests, so that
-    /// [`crate::state::Runtime::stop`] cannot miss the committer.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    ///
-    /// * Forwards [`JobCache::insert_many`]'s return values on failure.
-    pub(in crate::state) async fn insert_recovered_tree(
-        &self,
-        tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
-    ) -> Result<(), StorageServerError> {
-        self.inner
-            .job_cache
-            .insert_many(tree.jcbs().to_vec())
-            .await
-            .map_err(CacheError::from)?;
-        spawn_recovered_committer(
-            &self.inner.task_tracker,
-            Arc::clone(&self.inner.committer_env),
-            tree,
-        );
-        Ok(())
-    }
-
     /// Runs a handler body as a task in the service's task tracker, so that dropping the caller's
     /// future does not cut the body short, and waits for its result, raced against the service's
     /// shutdown.
@@ -1076,6 +1048,34 @@ impl<
             },
             () = shutdown_handle.cancelled() => Err(Self::stopping_error()),
         }
+    }
+
+    /// Inserts the control blocks of the non-terminal jobs of `tree`, a recovered tree, into the
+    /// cache, and spawns into the service's task tracker the tree's committer.
+    ///
+    /// The caller must run before the service serves requests, so that
+    /// [`crate::state::Runtime::stop`] cannot miss the committer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * Forwards [`JobCache::insert_many`]'s return values on failure.
+    pub(in crate::state) async fn insert_recovered_tree(
+        &self,
+        tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+    ) -> Result<(), StorageServerError> {
+        self.inner
+            .job_cache
+            .insert_many(tree.jcbs().to_vec())
+            .await
+            .map_err(CacheError::from)?;
+        spawn_recovered_committer(
+            &self.inner.task_tracker,
+            Arc::clone(&self.inner.committer_env),
+            tree,
+        );
+        Ok(())
     }
 
     /// Reads a job that is not in the cache from the database, and rejects it if it is not a root.

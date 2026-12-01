@@ -25,7 +25,7 @@ impl RecoveredRow {
     ///
     /// The row of the job of `context`.
     #[must_use]
-    pub fn new(context: &RecoverableJobContext) -> Self {
+    pub const fn new(context: &RecoverableJobContext) -> Self {
         let task_graph = context.submission().task_graph();
         Self {
             id: context.id(),
