@@ -48,7 +48,9 @@ use crate::state::CommitterEnv;
 use crate::state::JobCache;
 use crate::state::JobCacheGcHandle;
 use crate::state::StorageServerError;
+use crate::state::recovery::RecoveredJobTree;
 use crate::state::spawn_committer;
+use crate::state::tree_committer::spawn_recovered_committer;
 use crate::task_instance_pool::TaskInstancePoolConnector;
 use crate::test_hooks::HookContext;
 use crate::test_hooks::HookPoint;
@@ -981,6 +983,34 @@ impl<
             Arc::clone(&self.inner.committer_env),
             root,
             receivers,
+        );
+        Ok(())
+    }
+
+    /// Inserts the control blocks of the non-terminal jobs of `tree`, a recovered tree, into the
+    /// cache, and spawns into the service's task tracker the tree's committer.
+    ///
+    /// The caller must run before the service serves requests, so that
+    /// [`crate::state::Runtime::stop`] cannot miss the committer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * Forwards [`JobCache::insert_many`]'s return values on failure.
+    pub(in crate::state) async fn insert_recovered_tree(
+        &self,
+        tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+    ) -> Result<(), StorageServerError> {
+        self.inner
+            .job_cache
+            .insert_many(tree.jcbs().to_vec())
+            .await
+            .map_err(CacheError::from)?;
+        spawn_recovered_committer(
+            &self.inner.task_tracker,
+            Arc::clone(&self.inner.committer_env),
+            tree,
         );
         Ok(())
     }

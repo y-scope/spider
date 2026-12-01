@@ -161,7 +161,7 @@ impl<
     }
 
     /// Recovers a job control block from the given recoverable job context (assumed to be returned
-    /// from persistent storage).
+    /// from persistent storage), as a job under the context's parent at `depth` in `tree`.
     ///
     /// # NOTE
     ///
@@ -176,10 +176,10 @@ impl<
     ///
     /// Returns an error if:
     ///
-    /// * [`InternalError::UnrecoverableChildJob`] if the job is a child.
     /// * Forwards [`TaskGraph::create`]'s return values on failure.
     pub async fn recover(
         recoverable_job_context: RecoverableJobContext,
+        depth: u32,
         inbound_queue_sender: InboundQueueSenderType,
         task_instance_pool_connector: TaskInstancePoolConnectorType,
         hooks: TestHooks,
@@ -187,14 +187,6 @@ impl<
     ) -> Result<Self, CacheError> {
         let (id, resource_group_id, recoverable_state, submission, lineage) =
             recoverable_job_context.into_parts();
-        if let Some(lineage) = lineage {
-            return Err(InternalError::UnrecoverableChildJob {
-                job_id: id,
-                lineage,
-            }
-            .into());
-        }
-
         let state = recoverable_state.job_state();
         let (num_incomplete_tasks, task_graph) = match recoverable_state {
             RecoverableJobState::Ready | RecoverableJobState::Running => {
@@ -246,8 +238,8 @@ impl<
             inner: Arc::new(JobControlBlock {
                 id,
                 owner_id: resource_group_id,
-                parent_id: None,
-                depth: 0,
+                parent_id: lineage.map(|lineage| lineage.parent_id),
+                depth,
                 child_job_quota: ChildJobQuota::default(),
                 hooks,
                 tree,
@@ -1532,6 +1524,8 @@ mod tests {
 
     use spider_core::job::JobState;
     use spider_core::task::ExecutionPolicy;
+    use spider_core::task::TdlContext;
+    use spider_core::task::TerminationTaskDescriptor;
     use spider_core::types::id::JobId;
     use spider_utils::shutdown::ShutdownHandle;
 
@@ -1552,8 +1546,8 @@ mod tests {
     use crate::state::test_utils::create_test_jcb_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
     use crate::state::test_utils::create_test_prepared_child_from_submission;
-    use crate::state::test_utils::create_test_task_graph;
     use crate::state::test_utils::create_test_task_graph_input;
+    use crate::state::test_utils::create_test_task_graph_with_termination_tasks;
     use crate::state::test_utils::is_pending;
     #[cfg(feature = "test-hooks")]
     use crate::test_hooks::HookAction;
@@ -2154,40 +2148,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recover_rejects_a_child_job() -> anyhow::Result<()> {
+    async fn recover_rebuilds_a_blocking_job_below_its_parent() -> anyhow::Result<()> {
         const PARENT_ID: JobId = JobId::from(2);
         const CHILD_ID: JobId = JobId::from(3);
+        const DEPTH: u32 = 3;
 
+        let termination_task = |task_func: &str| TerminationTaskDescriptor {
+            tdl_context: TdlContext {
+                package: "test_pkg".to_owned(),
+                task_func: task_func.to_owned(),
+            },
+            execution_policy: None,
+        };
+        let outputs = vec![vec![7u8; 4]];
         let context = RecoverableJobContext::create(
             CHILD_ID,
             ResourceGroupId::random(),
-            JobState::Running,
-            create_validated_submission(create_test_task_graph(), create_test_task_graph_input()),
-            None,
+            JobState::BlockingOnChildren,
+            create_validated_submission(
+                create_test_task_graph_with_termination_tasks(
+                    Some(termination_task("commit")),
+                    Some(termination_task("cleanup")),
+                ),
+                create_test_task_graph_input(),
+            ),
+            Some(outputs.clone()),
             Some(JobLineage {
                 parent_id: PARENT_ID,
                 root_id: JOB_ID,
             }),
         )?;
         let (tree, _receivers) = TreeControlBlock::new(ShutdownHandle::new());
-        let error = SharedJobControlBlock::recover(
+        let jcb = SharedJobControlBlock::recover(
             context,
+            DEPTH,
             MockInboundQueueSender,
             MockTaskInstancePoolConnector,
             TestHooks::default(),
             tree,
         )
-        .await
-        .err();
-        assert!(
-            matches!(
-                &error,
-                Some(CacheError::Internal(InternalError::UnrecoverableChildJob { job_id, lineage }))
-                    if *job_id == CHILD_ID
-                        && *lineage == JobLineage { parent_id: PARENT_ID, root_id: JOB_ID }
-            ),
-            "got {error:?}"
+        .await?;
+        assert_eq!(
+            (jcb.id(), jcb.parent_id(), jcb.depth(), jcb.is_root()),
+            (CHILD_ID, Some(PARENT_ID), DEPTH, false)
         );
+        assert_eq!(
+            jcb.tree_node().await,
+            TreeNode {
+                state: JobState::BlockingOnChildren,
+                parent: Some(PARENT_ID),
+                has_commit: true,
+                has_cleanup: true,
+                num_active_children: 0,
+            }
+        );
+        let execution_state = jcb.inner.job_execution_state.read().await;
+        assert_eq!(
+            execution_state.num_incomplete_tasks.load(Ordering::Acquire),
+            0
+        );
+        assert_eq!(
+            execution_state
+                .task_graph
+                .get_all_ready_task_indices()
+                .await,
+            Vec::<TaskIndex>::new()
+        );
+        assert_eq!(
+            execution_state.task_graph.read_output_payloads().await?,
+            outputs
+        );
+        drop(execution_state);
         Ok(())
     }
 

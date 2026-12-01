@@ -11,6 +11,7 @@ use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::task::PreparedChild;
+use crate::cache::tree::EventReceivers;
 use crate::cache::tree::Pending;
 use crate::cache::tree::Plan;
 use crate::cache::tree::Publication;
@@ -21,6 +22,7 @@ use crate::db::InternalJobOrchestration;
 use crate::db::JobStateUpdate;
 use crate::db::TreeTransition;
 use crate::inbound_queue::InboundQueueSender;
+use crate::state::recovery::RecoveredJobTree;
 use crate::state::tree_committer::CommitterEnv;
 use crate::state::tree_committer::planned_round::PlannedRound;
 use crate::task_instance_pool::TaskInstancePoolConnector;
@@ -80,6 +82,29 @@ impl<
             structure: TreeStructure::new_root(root_id, node),
             jcbs: HashMap::from([(root_id, root)]),
         }
+    }
+
+    /// Factory function.
+    ///
+    /// # Returns
+    ///
+    /// A tuple containing:
+    ///
+    /// * The committer of `tree`, a recovered tree.
+    /// * The receivers of the tree's events.
+    pub(super) fn new_recovered(
+        env: Arc<
+            CommitterEnv<InboundQueueSenderType, DbConnectorType, TaskInstancePoolConnectorType>,
+        >,
+        tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+    ) -> (Self, EventReceivers) {
+        let (structure, jcbs, receivers) = tree.into_parts();
+        let committer = Self {
+            env,
+            structure,
+            jcbs: jcbs.into_iter().map(|jcb| (jcb.id(), jcb)).collect(),
+        };
+        (committer, receivers)
     }
 
     /// Runs one round over the events in `in_flight`:

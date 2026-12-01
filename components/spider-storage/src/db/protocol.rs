@@ -106,6 +106,16 @@ impl RecoverableJobContext {
         &self.state
     }
 
+    #[must_use]
+    pub const fn submission(&self) -> &ValidatedJobSubmission {
+        &self.submission
+    }
+
+    #[must_use]
+    pub const fn lineage(&self) -> Option<JobLineage> {
+        self.lineage
+    }
+
     /// # Returns
     ///
     /// A tuple containing:
@@ -169,7 +179,7 @@ impl RecoverableJobState {
 }
 
 /// The parent of a child job and the root of its tree.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobLineage {
     pub parent_id: JobId,
     pub root_id: JobId,

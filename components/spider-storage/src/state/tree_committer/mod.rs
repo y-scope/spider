@@ -47,6 +47,7 @@ use crate::inbound_queue::InboundQueueSender;
 use crate::limits::MAX_EVENTS_PER_ROUND;
 use crate::state::JobCache;
 use crate::state::JobCacheGcHandle;
+use crate::state::recovery::RecoveredJobTree;
 use crate::state::tree_committer::round::Committer;
 use crate::task_instance_pool::TaskInstancePoolConnector;
 use crate::test_hooks::HookContext;
@@ -95,7 +96,39 @@ pub fn spawn_committer<
     root: SharedJobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
     receivers: EventReceivers,
 ) {
-    task_tracker.spawn(run_committer(env, root, receivers));
+    task_tracker.spawn(run_committer(
+        Arc::clone(&env),
+        root.id(),
+        Committer::new_root(env, root),
+        receivers,
+    ));
+}
+
+/// Spawns into `task_tracker` the committer of `tree`, a recovered tree. The committer receives the
+/// tree's events until the tree is quiescent or `env.shutdown_handle` is cancelled.
+///
+/// # Type Parameters
+///
+/// * `InboundQueueSenderType` - The type of the inbound queue sender.
+/// * `DbConnectorType` - The type of the DB-layer connector.
+/// * `TaskInstancePoolConnectorType` - The type of the task instance pool connector.
+pub(super) fn spawn_recovered_committer<
+    InboundQueueSenderType: InboundQueueSender + 'static,
+    DbConnectorType: InternalJobOrchestration + 'static,
+    TaskInstancePoolConnectorType: TaskInstancePoolConnector + 'static,
+>(
+    task_tracker: &TaskTracker,
+    env: Arc<CommitterEnv<InboundQueueSenderType, DbConnectorType, TaskInstancePoolConnectorType>>,
+    tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+) {
+    let root_id = tree.root_id();
+    let (committer, receivers) = Committer::new_recovered(Arc::clone(&env), tree);
+    task_tracker.spawn(run_committer(
+        env,
+        root_id,
+        std::future::ready(committer),
+        receivers,
+    ));
 }
 
 /// The committer's queue of received events that are not yet planned, one queue per event channel.
@@ -234,23 +267,28 @@ impl Drop for CommitterContextGuard {
     }
 }
 
-/// Runs a tree's committer until its tree is quiescent or the service shuts down.
+/// Runs the committer that `committer` builds, of the tree rooted at `root_id`, until its tree is
+/// quiescent or the service shuts down.
 ///
 /// # Type Parameters
 ///
 /// * `InboundQueueSenderType` - The type of the inbound queue sender.
 /// * `DbConnectorType` - The type of the DB-layer connector.
 /// * `TaskInstancePoolConnectorType` - The type of the task instance pool connector.
+/// * `CommitterFutureType` - The type of the future that builds the committer.
 async fn run_committer<
     InboundQueueSenderType: InboundQueueSender + 'static,
     DbConnectorType: InternalJobOrchestration + 'static,
     TaskInstancePoolConnectorType: TaskInstancePoolConnector + 'static,
+    CommitterFutureType: Future<
+        Output = Committer<InboundQueueSenderType, DbConnectorType, TaskInstancePoolConnectorType>,
+    >,
 >(
     env: Arc<CommitterEnv<InboundQueueSenderType, DbConnectorType, TaskInstancePoolConnectorType>>,
-    root: SharedJobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+    root_id: JobId,
+    committer: CommitterFutureType,
     receivers: EventReceivers,
 ) {
-    let root_id = root.id();
     let shutdown_handle = env.shutdown_handle.clone();
     let hooks = env.hooks.clone();
     let mut ctx = CommitterContextGuard {
@@ -261,7 +299,7 @@ async fn run_committer<
         root_id,
         is_disarmed: false,
     };
-    let mut committer = Committer::new_root(env, root).await;
+    let mut committer = committer.await;
     loop {
         if ctx.pending_queue.is_empty() {
             tokio::select! {
