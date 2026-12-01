@@ -58,7 +58,7 @@ impl LivenessHandle {
 ///
 /// # Returns
 ///
-/// A pair containing:
+/// A tuple containing:
 ///
 /// * A handle for sending commands to the actor.
 /// * The spawned task's [`JoinHandle`].
@@ -305,7 +305,10 @@ mod tests {
     ///
     /// # Returns
     ///
-    /// Forwards [`spawn`]'s return values.
+    /// A tuple containing:
+    ///
+    /// * A handle for sending commands to the actor.
+    /// * The spawned task's [`JoinHandle`].
     fn spawn_actor(
         client: Arc<MockLivenessClient>,
         tracker: SessionTracker,

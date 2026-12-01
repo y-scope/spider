@@ -92,6 +92,7 @@ use spider_core::types::id::TaskInstanceId;
 use spider_core::types::io::ExecutionContext;
 use spider_core::types::io::SerializedTaskOutputs;
 use spider_core::types::io::TaskOutput;
+use spider_storage::cache::CheckedSuccessReport;
 use spider_storage::cache::error::CacheError;
 use spider_storage::cache::error::InternalError;
 use spider_storage::cache::job::SharedJobControlBlock;
@@ -660,18 +661,25 @@ impl InstrumentedJcb {
         }
     }
 
-    /// Wraps [`SharedJobControlBlock::succeed_task_instance`] with optional latency recording.
+    /// Wraps [`SharedJobControlBlock::succeed_task_instance`], with a report of `task_outputs` and
+    /// no children, with optional latency recording.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the report is over a limit of one report.
     async fn succeed_task_instance(
         &self,
         task_instance_id: TaskInstanceId,
         task_index: TaskIndex,
         task_outputs: Vec<TaskOutput>,
     ) -> Result<JobState, CacheError> {
+        let report = CheckedSuccessReport::create(task_outputs, Vec::new(), u64::MAX)
+            .expect("the report should be within the limits of one report");
         if let Some(sender) = &self.instrument_sender {
             let start = Instant::now();
             let result = self
                 .jcb
-                .succeed_task_instance(task_instance_id, task_index, task_outputs, Vec::new())
+                .succeed_task_instance(task_instance_id, task_index, report)
                 .await;
             let _ = sender.send(InstrumentSample::Success {
                 elapsed: start.elapsed(),
@@ -680,7 +688,7 @@ impl InstrumentedJcb {
             result
         } else {
             self.jcb
-                .succeed_task_instance(task_instance_id, task_index, task_outputs, Vec::new())
+                .succeed_task_instance(task_instance_id, task_index, report)
                 .await
         }
     }

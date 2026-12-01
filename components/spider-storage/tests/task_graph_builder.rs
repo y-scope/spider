@@ -11,6 +11,7 @@ use spider_core::task::TerminationTaskDescriptor;
 use spider_core::task::ValueTypeDescriptor;
 use spider_core::types::io::TaskGraphInput;
 use spider_core::types::io::TaskGraphInputBuilder;
+use spider_storage::job_submission::CompressedJobSubmission;
 use spider_storage::job_submission::ValidatedJobSubmission;
 
 /// The submitted task graph type from spider-core.
@@ -56,12 +57,13 @@ pub fn create_validated_submission(
     task_graph: SubmittedTaskGraph,
     task_graph_input: TaskGraphInput,
 ) -> ValidatedJobSubmission {
-    let compressed_task_graph =
-        compress_task_graph(&task_graph).expect("task graph compression should succeed");
-    let compressed_inputs =
-        compress_job_inputs(&task_graph_input).expect("input compression should succeed");
-    ValidatedJobSubmission::create(compressed_task_graph, compressed_inputs)
-        .expect("job submission should be valid")
+    ValidatedJobSubmission::create(CompressedJobSubmission {
+        compressed_serialized_task_graph: compress_task_graph(&task_graph)
+            .expect("task graph compression should succeed"),
+        compressed_serialized_job_inputs: compress_job_inputs(&task_graph_input)
+            .expect("input compression should succeed"),
+    })
+    .expect("job submission should be valid")
 }
 
 /// # Returns
@@ -121,8 +123,11 @@ pub fn incompressible(size: u64) -> Vec<u8> {
 ///
 /// # Returns
 ///
-/// The submitted task graph and the corresponding job inputs (one msgpack-serialized payload of
-/// `payload_size` zero bytes per task).
+/// A tuple containing:
+///
+/// * The submitted task graph.
+/// * The corresponding job inputs (one msgpack-serialized payload of `payload_size` zero bytes per
+///   task).
 ///
 /// # Panics
 ///
@@ -220,8 +225,11 @@ pub fn build_flat_task_graph(
 ///
 /// # Returns
 ///
-/// The submitted task graph and the corresponding job inputs (1,000 msgpack-serialized payloads of
-/// 128 zero bytes each for layer 0's 1,000 tasks x 1 input).
+/// A tuple containing:
+///
+/// * The submitted task graph.
+/// * The corresponding job inputs (1,000 msgpack-serialized payloads of 128 zero bytes each for
+///   layer 0's 1,000 tasks x 1 input).
 ///
 /// # Panics
 ///
