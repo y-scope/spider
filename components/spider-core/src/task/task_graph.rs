@@ -418,6 +418,21 @@ impl TaskGraph {
         serde_json::from_str(json_str).map_err(Into::into)
     }
 
+    /// Loads a task graph from the bytes of a serialized task graph in JSON format.
+    ///
+    /// # Returns
+    ///
+    /// The deserialized task graph on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * Forwards [`serde_json::from_slice`]'s return values on failure.
+    pub fn from_json_bytes(json: &[u8]) -> Result<Self, Error> {
+        serde_json::from_slice(json).map_err(Error::from)
+    }
+
     /// Loads a task graph from a zstd-compressed serialized task graph in JSON format.
     ///
     /// # Returns
@@ -429,10 +444,9 @@ impl TaskGraph {
     /// Returns an error if:
     ///
     /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
-    /// * Forwards [`serde_json::from_slice`]'s return values on failure.
+    /// * Forwards [`Self::from_json_bytes`]'s return values on failure.
     pub fn from_zstd_compressed_json(bytes: &[u8]) -> Result<Self, Error> {
-        let json = decode_zstd_bytes(bytes)?;
-        serde_json::from_slice(&json).map_err(Error::from)
+        Self::from_json_bytes(&decode_zstd_bytes(bytes)?)
     }
 
     /// Loads a task graph from a serialized task graph in `MessagePack` format.

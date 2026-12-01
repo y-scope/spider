@@ -479,6 +479,7 @@ mod tests {
     use crate::state::test_utils::MOCK_MAX_OUTPUTS_SIZE;
     use crate::state::test_utils::MockDbConnector;
     use crate::state::test_utils::MockInboundQueueSender;
+    use crate::state::test_utils::create_test_checked_success_report;
     use crate::state::test_utils::create_test_jcb;
     use crate::state::test_utils::create_test_prepared_children;
     use crate::state::tree_committer::spawn_committer;
@@ -557,8 +558,10 @@ mod tests {
             failing_child.succeed_task_instance(
                 execution_context.task_instance_id,
                 0,
-                vec![vec![0; usize::try_from(MOCK_MAX_OUTPUTS_SIZE)? + 1]],
-                Vec::new(),
+                create_test_checked_success_report(
+                    vec![vec![0; usize::try_from(MOCK_MAX_OUTPUTS_SIZE)? + 1]],
+                    Vec::new(),
+                ),
             ),
         )
         .await

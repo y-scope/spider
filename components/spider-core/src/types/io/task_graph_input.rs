@@ -130,7 +130,7 @@ impl TaskGraphInputEntry {
 /// Every [`TaskGraphInputEntry::SharedPayload`] positional input is guaranteed to reference an
 /// existing shared input payload. This invariant is enforced by requiring [`TaskGraphInput`]
 /// instances to be constructed through [`TaskGraphInputBuilder`] or deserialized using
-/// [`TaskGraphInput::from_zstd_compressed_bytes`].
+/// [`TaskGraphInput::from_zstd_compressed_bytes`] or [`TaskGraphInput::from_wire_bytes`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskGraphInput {
     shared_input_payloads: Vec<SharedInputPayload>,
@@ -149,15 +149,30 @@ impl TaskGraphInput {
     ///
     /// Returns an error if:
     ///
+    /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
+    /// * Forwards [`Self::from_wire_bytes`]'s return values on failure.
+    pub fn from_zstd_compressed_bytes(bytes: &[u8]) -> Result<Self, TaskGraphInputError> {
+        Self::from_wire_bytes(&decode_zstd_bytes(bytes)?)
+    }
+
+    /// Loads a task graph input from its serialized form that [`Self::to_zstd_compressed_bytes`]
+    /// compresses.
+    ///
+    /// # Returns
+    ///
+    /// The deserialized task graph input on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
     /// * [`TaskGraphInputError::TrailingBytes`] if unexpected bytes follow the serialized
     ///   positional inputs.
-    /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
     /// * Forwards [`WireFrameBuilder::unframe_payload_slices`]'s return values on failure.
     /// * Forwards [`TaskGraphInputEntry::from_wire_payload`]'s return values on failure.
-    pub fn from_zstd_compressed_bytes(bytes: &[u8]) -> Result<Self, TaskGraphInputError> {
-        let wire_bytes = decode_zstd_bytes(bytes)?;
+    pub fn from_wire_bytes(wire_bytes: &[u8]) -> Result<Self, TaskGraphInputError> {
         let (shared_input_payload_slices, remaining) =
-            WireFrameBuilder::unframe_payload_slices(&wire_bytes)?;
+            WireFrameBuilder::unframe_payload_slices(wire_bytes)?;
         let (positional_input_slices, remaining) =
             WireFrameBuilder::unframe_payload_slices(remaining)?;
         if !remaining.is_empty() {
