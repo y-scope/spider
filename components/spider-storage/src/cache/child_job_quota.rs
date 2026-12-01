@@ -173,7 +173,7 @@ impl ReportedChildren {
 /// * No other report with children of the job is in flight, so the report is checked against the
 ///   exact usage of the job's children.
 /// * Only one report's children of the job are decoded and built at a time.
-/// * Waiting reports proceed in arrival order.
+/// * Reports take the lock in the order they reach it.
 ///
 /// A report without children never takes the lock.
 #[derive(Default)]
@@ -182,7 +182,7 @@ pub(super) struct ChildJobQuota {
 }
 
 impl ChildJobQuota {
-    /// Waits for the job's other reports with children that arrived earlier to end.
+    /// Waits for the job's reports with children that reached the lock before this one to end.
     ///
     /// # Returns
     ///

@@ -805,8 +805,9 @@ impl<
     ///
     /// The preparation proceeds as follows:
     ///
-    /// * The report locks the job's child job quota, waiting for the job's other reports with
-    ///   children that arrived earlier to end. It waits holding no other lock.
+    /// * The report locks the job's child job quota. It waits holding no other lock.
+    /// * The job's reports with children are serialized once they reach the quota's lock, in the
+    ///   order they reach it.
     /// * The report is admitted if the job is still running and the task instance can still succeed
     ///   with it.
     /// * The children are checked against the job's per-job child limits.
@@ -1794,8 +1795,12 @@ mod tests {
             is_pending(report.as_mut()).await,
             "the report should wait for the quota lock"
         );
-        jcb.apply_tree_state(JobState::Running, JobState::Failed)
-            .await?;
+        tokio::time::timeout(
+            WAIT_TIMEOUT,
+            jcb.apply_tree_state(JobState::Running, JobState::Failed),
+        )
+        .await
+        .expect("the job should leave running while a report waits for the quota lock")?;
         drop(child_job_quota_guard);
 
         let result = tokio::time::timeout(WAIT_TIMEOUT, report).await?;
@@ -1862,9 +1867,12 @@ mod tests {
             "the queued report should wait for the paused report"
         );
         assert!(
-            removed_tcb
-                .force_remove_task_instance(REMOVED_TASK_INSTANCE_ID)
-                .await
+            tokio::time::timeout(
+                WAIT_TIMEOUT,
+                removed_tcb.force_remove_task_instance(REMOVED_TASK_INSTANCE_ID),
+            )
+            .await
+            .expect("the instance should be removed while its report builds its children")
         );
 
         build_pause.release();

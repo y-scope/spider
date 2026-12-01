@@ -456,8 +456,8 @@ impl<
 
     /// Marks a task instance as succeeded, with the child jobs that its report creates.
     ///
-    /// A report with children waits for the job's other reports with children that arrived earlier
-    /// (see [`SharedJobControlBlock::succeed_task_instance`]).
+    /// A job's reports with children are serialized once they reach the job's child job quota lock,
+    /// in the order they reach it (see [`SharedJobControlBlock::succeed_task_instance`]).
     ///
     /// A report may be rejected instead:
     ///

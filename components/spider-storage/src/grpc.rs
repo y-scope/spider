@@ -672,12 +672,15 @@ impl<
 
     /// Reports the success of a task instance.
     ///
-    /// A regular task's report may be rejected (see [`ServiceState::succeed_task_instance`]):
+    /// A regular task's report may be rejected:
     ///
-    /// * A report is rejected if it breaks a limit, if a child is invalid, or if its number of
-    ///   outputs doesn't match its task's.
-    /// * A rejected report fails its task instance.
-    /// * The RPC still succeeds, so the caller isn't told that the report was rejected.
+    /// * Child job submission isn't enabled for this RPC, so a report with children is rejected
+    ///   with an invalid-argument error.
+    /// * A report without children is rejected by the service if its outputs are over the limit or
+    ///   if its number of outputs doesn't match its task's.
+    /// * A report that the service rejects fails its task instance (see
+    ///   [`ServiceState::succeed_task_instance`]).
+    /// * The RPC still succeeds then, without telling the caller that the report was rejected.
     async fn report_task_success(
         &self,
         request: Request<storage::ReportTaskSuccessRequest>,
