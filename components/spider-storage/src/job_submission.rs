@@ -127,6 +127,7 @@ impl ValidatedJobSubmission {
         let task_graph_json_size =
             u64::try_from(task_graph_json.len()).expect("`usize` should fit in `u64`");
         let task_graph = TaskGraph::from_json_bytes(&task_graph_json)?;
+        drop(task_graph_json);
         let job_inputs_wire_bytes = decode_bounded_zstd_bytes(
             &compressed_serialized_job_inputs,
             max_decompressed_size.saturating_sub(task_graph_json_size),
@@ -139,6 +140,7 @@ impl ValidatedJobSubmission {
         })?;
         let task_graph_input = TaskGraphInput::from_wire_bytes(&job_inputs_wire_bytes)
             .map_err(|e| JobSubmissionError::InputsDeserialization(Box::new(e)))?;
+        drop(job_inputs_wire_bytes);
 
         let num_tasks = task_graph.get_num_tasks();
         if num_tasks == 0 {
