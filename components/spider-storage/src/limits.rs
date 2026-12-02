@@ -4,10 +4,14 @@
 //!
 //! * [`ServiceState::succeed_task_instance`] checks every child job limit before it stores a
 //!   report's children. A report that breaks one fails its task instance. It checks:
-//!   * The children's depth against [`MAX_DEPTH`].
 //!   * Each child's size against the database's statement payload.
 //!   * The report's children against [`MAX_TASK_CHILDREN_SIZE`].
-//!   * The job's children against [`MAX_CHILDREN_PER_JOB`] and [`MAX_JOB_CHILDREN_SIZE`].
+//!   * The children's depth against [`MAX_DEPTH`].
+//!   * The children of the job's succeeded tasks, with the report's, against
+//!     [`MAX_CHILDREN_PER_JOB`] and [`MAX_JOB_CHILDREN_SIZE`]. A job's reports with children are
+//!     checked and stored one at a time, so the check is exact.
+//!   * Each child's decompressed task graph and job inputs against
+//!     [`MAX_CHILD_JOB_DECOMPRESSED_SIZE`], while it decodes the report's children.
 //! * A task's [`TaskContext`](spider_tdl::TaskContext) checks its own children early. The service
 //!   doesn't rely on it.
 //! * The tree planner treats a job's children over the per-job limits as a broken invariant
@@ -46,6 +50,14 @@ pub const MAX_DEPTH: u32 = 8;
 /// fails, which names the failed job and repeats its message. A longer message is cut to this many
 /// characters.
 pub(crate) const MAX_PROPAGATED_MESSAGE_CHARS: usize = 1024;
+
+/// The maximum number of bytes that the task graph and job inputs of one child job decompress to
+/// together.
+///
+/// * The decompressed size is bounded per child job.
+/// * What one report's children can decompress to is bounded by the number of children times this
+///   limit.
+pub(crate) const MAX_CHILD_JOB_DECOMPRESSED_SIZE: u64 = 256 * 1024 * 1024;
 
 /// Space reserved for a success report's framing and metadata.
 const TASK_INSTANCE_MESSAGE_MARGIN: u64 = 1024 * 1024;

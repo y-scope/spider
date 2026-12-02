@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::ops::Add;
-use std::ops::Sub;
 
 use spider_core::job::JobState;
 use spider_core::task::TaskIndex;
@@ -255,20 +254,6 @@ impl Add for ChildJobUsage {
     }
 }
 
-impl Sub for ChildJobUsage {
-    type Output = Self;
-
-    /// # Returns
-    ///
-    /// The usage of the children of `self` without those of `other`, saturating at zero.
-    fn sub(self, other: Self) -> Self {
-        Self {
-            count: self.count.saturating_sub(other.count),
-            size: self.size.saturating_sub(other.size),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use spider_core::job::JobState;
@@ -276,13 +261,13 @@ mod tests {
 
     use super::ChildJobUsage;
     use crate::cache::error::StaleStateError;
-    use crate::cache::task::PreparedChild;
     use crate::cache::tree::Lane;
     use crate::cache::tree::TreeEventKind;
     use crate::cache::tree::test_utils::failure;
     use crate::cache::tree::test_utils::start;
     use crate::state::test_utils::create_test_child_submission_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
+    use crate::state::test_utils::create_test_prepared_child_from_submission;
 
     #[test]
     fn start_is_accepted_only_by_a_ready_job() {
@@ -404,7 +389,10 @@ mod tests {
     -> anyhow::Result<()> {
         let children = [
             create_test_prepared_child(0).await,
-            PreparedChild::create(create_test_child_submission_with_independent_tasks(2)).await?,
+            create_test_prepared_child_from_submission(
+                create_test_child_submission_with_independent_tasks(2),
+            )
+            .await,
         ];
         let usage = ChildJobUsage::of(&children);
         assert_eq!(

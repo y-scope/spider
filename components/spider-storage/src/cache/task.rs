@@ -17,9 +17,10 @@ use spider_core::types::io::TaskInputsSerializer;
 use spider_core::types::io::TaskOutput;
 use tokio::sync::RwLock;
 
+use crate::cache::child_job_quota::PreparedChildren;
 use crate::cache::error::CacheError;
-use crate::cache::error::ChildPreparationError;
 use crate::cache::error::InternalError;
+use crate::cache::error::ReportRejection;
 use crate::cache::error::StaleStateError;
 use crate::cache::io::InputReader;
 use crate::cache::io::OutputReader;
@@ -28,7 +29,6 @@ use crate::cache::io::ValuePayload;
 use crate::cache::sync::Reader;
 use crate::cache::sync::SharedRw;
 use crate::cache::sync::Writer;
-use crate::job_submission::CompressedJobSubmission;
 use crate::job_submission::ValidatedCompressedJobSubmission;
 use crate::job_submission::ValidatedJobSubmission;
 use crate::partial_mutation::PartialMutationGuard;
@@ -94,7 +94,7 @@ impl TaskGraph {
         for shared_tcb in &self.tasks {
             let tcb = shared_tcb.inner.lock().await;
             if matches!(tcb.base.state, TaskState::Ready) {
-                ready_task_indices.push(tcb.index);
+                ready_task_indices.push(shared_tcb.index);
             }
         }
         ready_task_indices
@@ -322,7 +322,7 @@ impl TaskGraph {
 }
 
 /// A child job that a task's success report asks to create, validated and built into a task graph
-/// before the report reaches its job.
+/// after the report is admitted, while it holds the lock of its job's child job quota.
 pub struct PreparedChild {
     graph: TaskGraph,
     num_tasks: usize,
@@ -332,7 +332,7 @@ pub struct PreparedChild {
 impl PreparedChild {
     /// Factory function.
     ///
-    /// Validates `submission` and builds the child's task graph from it.
+    /// Builds the child's task graph from `validated_submission`.
     ///
     /// # Returns
     ///
@@ -342,19 +342,10 @@ impl PreparedChild {
     ///
     /// Returns an error if:
     ///
-    /// * Forwards [`ValidatedJobSubmission::create`]'s return values on failure.
     /// * Forwards [`TaskGraph::from_parts`]'s return values on failure.
     pub async fn create(
-        submission: CompressedJobSubmission,
-    ) -> Result<Self, ChildPreparationError> {
-        let CompressedJobSubmission {
-            compressed_serialized_task_graph,
-            compressed_serialized_job_inputs,
-        } = submission;
-        let validated_submission = ValidatedJobSubmission::create(
-            compressed_serialized_task_graph,
-            compressed_serialized_job_inputs,
-        )?;
+        validated_submission: ValidatedJobSubmission,
+    ) -> Result<Self, InternalError> {
         let num_tasks = validated_submission.task_graph().get_num_tasks();
         let (submitted_task_graph, task_graph_input, submission) =
             validated_submission.into_parts();
@@ -392,6 +383,7 @@ impl PreparedChild {
 /// manipulate task execution state.
 #[derive(Clone)]
 pub struct SharedTaskControlBlock {
+    index: TaskIndex,
     inner: Arc<tokio::sync::Mutex<TaskControlBlock>>,
 }
 
@@ -422,102 +414,6 @@ impl SharedTaskControlBlock {
             timeout_policy: tcb.base.timeout_policy.clone(),
             serialized_task_io,
         })
-    }
-
-    /// Marks a task instance as succeeded and stores the children that its report prepared. A
-    /// rejected report stores none.
-    ///
-    /// `new_partial_mutation_guard` creates the guard over the mutation once the task has
-    /// succeeded. `hooks` fire at [`HookPoint::TaskSuccessBeforeSuccessorLock`] with the context
-    /// that `context` builds, after the outputs are written.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `'guard` - The lifetime of the guard that `new_partial_mutation_guard` creates.
-    ///
-    /// # Returns
-    ///
-    /// A tuple on success, containing:
-    ///
-    /// * A vector of indices of the child tasks that become ready after the task instance succeeds.
-    /// * The guard that `new_partial_mutation_guard` created.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if:
-    ///
-    /// * [`CacheError::TaskOutputsLengthMismatch`] if the number of task outputs doesn't match the
-    ///   number of outputs of the task.
-    /// * [`InternalError::TaskGraphCorrupted`] if:
-    ///   * Attempting to mark a parent of a child task as completed, but the child task's
-    ///     unfinished parent counter is already 0.
-    ///   * Attempting to update a child task after parent completion, but the child task is already
-    ///     in a terminal state.
-    /// * Forwards [`TaskControlBlockBase::succeed_task_instance`]'s return values on failure.
-    /// * Forwards [`TaskControlBlock::write_outputs`]'s return values on failure.
-    /// * Forwards [`TestHooks::hit`]'s return values on failure.
-    pub async fn succeed_task_instance<'guard>(
-        &self,
-        instance_id: TaskInstanceId,
-        task_outputs: Vec<TaskOutput>,
-        prepared_children: Vec<PreparedChild>,
-        new_partial_mutation_guard: impl FnOnce() -> PartialMutationGuard<'guard>,
-        hooks: &TestHooks,
-        context: impl FnOnce() -> HookContext,
-    ) -> Result<(Vec<TaskIndex>, PartialMutationGuard<'guard>), CacheError> {
-        let mut tcb = self.inner.lock().await;
-        if task_outputs.len() != tcb.outputs.len() {
-            return Err(CacheError::TaskOutputsLengthMismatch {
-                expected: tcb.outputs.len(),
-                actual: task_outputs.len(),
-            });
-        }
-        tcb.base.succeed_task_instance(instance_id)?;
-
-        let partial_mutation_guard = new_partial_mutation_guard();
-
-        // NOTE: The following execution can only fail due to internal errors because the cache
-        // state has already been updated.
-        tcb.write_outputs(task_outputs).await?;
-        tcb.prepared_children = prepared_children;
-        hooks
-            .hit(HookPoint::TaskSuccessBeforeSuccessorLock, context)
-            .await?;
-        let result: Result<_, InternalError> = {
-            let mut ready_child_indices = Vec::new();
-            for child in &tcb.children {
-                let mut child_tcb = child.inner.lock().await;
-                if child_tcb.num_unfinished_parents == 0 {
-                    return Err(InternalError::TaskGraphCorrupted(
-                        "child task has no unfinished parents remaining when processing parent \
-                         completion"
-                            .to_owned(),
-                    )
-                    .into());
-                }
-                child_tcb.num_unfinished_parents -= 1;
-                if child_tcb.num_unfinished_parents != 0 {
-                    continue;
-                }
-
-                // In practice, this update is guarded by a read lock on the task graph, which
-                // guarantees that the child tasks shouldn't be terminated, as the parent is not.
-                if child_tcb.base.state.is_terminal() {
-                    return Err(InternalError::TaskGraphCorrupted(
-                        "child task is already in a terminal state when processing parent \
-                         completion"
-                            .to_owned(),
-                    )
-                    .into());
-                }
-                child_tcb.base.state = TaskState::Ready;
-                ready_child_indices.push(child_tcb.index);
-            }
-            drop(tcb);
-
-            Ok(ready_child_indices)
-        };
-        Ok((result?, partial_mutation_guard))
     }
 
     /// Marks a task instance as failed.
@@ -580,6 +476,139 @@ impl SharedTaskControlBlock {
     pub async fn is_terminal(&self) -> bool {
         let tcb = self.inner.lock().await;
         tcb.base.state.is_terminal()
+    }
+
+    #[must_use]
+    pub(super) const fn index(&self) -> TaskIndex {
+        self.index
+    }
+
+    /// Checks that the task instance `instance_id` can still succeed with a report of
+    /// `num_task_outputs` outputs, and removes the instance from the instance pool if the task has
+    /// already terminated.
+    ///
+    /// The control block is otherwise left unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`ReportRejection::OutputsLengthMismatch`] if `num_task_outputs` doesn't match the number
+    ///   of outputs of the task.
+    /// * Forwards [`TaskControlBlockBase::admit_success`]'s return values on failure.
+    pub(super) async fn admit_task_instance_success(
+        &self,
+        instance_id: TaskInstanceId,
+        num_task_outputs: usize,
+    ) -> Result<(), CacheError> {
+        let mut tcb = self.inner.lock().await;
+        if num_task_outputs != tcb.outputs.len() {
+            return Err(ReportRejection::OutputsLengthMismatch {
+                expected: tcb.outputs.len(),
+                actual: num_task_outputs,
+            }
+            .into());
+        }
+        tcb.base.admit_success(instance_id)
+    }
+
+    /// Marks a task instance as succeeded, stores the children that its report prepared, if any,
+    /// and counts them against the job's per-job child limits. A rejected report stores and counts
+    /// none.
+    ///
+    /// `new_partial_mutation_guard` creates the guard over the mutation once the task has
+    /// succeeded. `hooks` fire at [`HookPoint::TaskSuccessBeforeSuccessorLock`] with the context
+    /// that `context` builds, after the outputs are written.
+    ///
+    /// # Type Parameters
+    ///
+    /// * `'guard` - The lifetime of the guard that `new_partial_mutation_guard` creates.
+    ///
+    /// # Returns
+    ///
+    /// A tuple on success, containing:
+    ///
+    /// * A vector of indices of the child tasks that become ready after the task instance succeeds.
+    /// * The guard that `new_partial_mutation_guard` created.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`ReportRejection::OutputsLengthMismatch`] if the number of task outputs doesn't match the
+    ///   number of outputs of the task.
+    /// * [`InternalError::TaskGraphCorrupted`] if:
+    ///   * Attempting to mark a parent of a child task as completed, but the child task's
+    ///     unfinished parent counter is already 0.
+    ///   * Attempting to update a child task after parent completion, but the child task is already
+    ///     in a terminal state.
+    /// * Forwards [`TaskControlBlockBase::succeed_task_instance`]'s return values on failure.
+    /// * Forwards [`TaskControlBlock::write_outputs`]'s return values on failure.
+    /// * Forwards [`TestHooks::hit`]'s return values on failure.
+    pub(super) async fn succeed_task_instance<'guard>(
+        &self,
+        instance_id: TaskInstanceId,
+        task_outputs: Vec<TaskOutput>,
+        prepared_children: Option<PreparedChildren<'_>>,
+        new_partial_mutation_guard: impl FnOnce() -> PartialMutationGuard<'guard>,
+        hooks: &TestHooks,
+        context: impl FnOnce() -> HookContext,
+    ) -> Result<(Vec<TaskIndex>, PartialMutationGuard<'guard>), CacheError> {
+        let mut tcb = self.inner.lock().await;
+        if task_outputs.len() != tcb.outputs.len() {
+            return Err(ReportRejection::OutputsLengthMismatch {
+                expected: tcb.outputs.len(),
+                actual: task_outputs.len(),
+            }
+            .into());
+        }
+        tcb.base.succeed_task_instance(instance_id)?;
+
+        let partial_mutation_guard = new_partial_mutation_guard();
+
+        // NOTE: The following execution can only fail due to internal errors because the cache
+        // state has already been updated.
+        tcb.write_outputs(task_outputs).await?;
+        tcb.prepared_children = prepared_children.map_or_else(Vec::new, PreparedChildren::apply);
+        hooks
+            .hit(HookPoint::TaskSuccessBeforeSuccessorLock, context)
+            .await?;
+        let result: Result<_, InternalError> = {
+            let mut ready_child_indices = Vec::new();
+            for child in &tcb.children {
+                let mut child_tcb = child.inner.lock().await;
+                if child_tcb.num_unfinished_parents == 0 {
+                    return Err(InternalError::TaskGraphCorrupted(
+                        "child task has no unfinished parents remaining when processing parent \
+                         completion"
+                            .to_owned(),
+                    )
+                    .into());
+                }
+                child_tcb.num_unfinished_parents -= 1;
+                if child_tcb.num_unfinished_parents != 0 {
+                    continue;
+                }
+
+                // In practice, this update is guarded by a read lock on the task graph, which
+                // guarantees that the child tasks shouldn't be terminated, as the parent is not.
+                if child_tcb.base.state.is_terminal() {
+                    return Err(InternalError::TaskGraphCorrupted(
+                        "child task is already in a terminal state when processing parent \
+                         completion"
+                            .to_owned(),
+                    )
+                    .into());
+                }
+                child_tcb.base.state = TaskState::Ready;
+                drop(child_tcb);
+                ready_child_indices.push(child.index);
+            }
+            drop(tcb);
+
+            Ok(ready_child_indices)
+        };
+        Ok((result?, partial_mutation_guard))
     }
 
     /// Private factory function for creating a new task control block from a task definition.
@@ -679,7 +708,6 @@ impl SharedTaskControlBlock {
                 retry_counter,
                 timeout_policy,
             },
-            index,
             num_parents,
             num_unfinished_parents: num_parents,
             children,
@@ -689,6 +717,7 @@ impl SharedTaskControlBlock {
         };
 
         Ok(Self {
+            index,
             inner: Arc::new(tokio::sync::Mutex::new(tcb)),
         })
     }
@@ -877,6 +906,13 @@ impl InstancePool {
 
     /// # Returns
     ///
+    /// Whether the task instance is in the pool.
+    fn contains(&self, instance_id: TaskInstanceId) -> bool {
+        self.instance_ids.contains(&instance_id)
+    }
+
+    /// # Returns
+    ///
     /// Whether the pool is empty (i.e., has no living task instance).
     fn is_empty(&self) -> bool {
         self.instance_ids.is_empty()
@@ -983,6 +1019,33 @@ impl TaskControlBlockBase {
     fn add_task_instance(&mut self, instance_id: TaskInstanceId) {
         self.instance_pool.add(instance_id);
         self.state = TaskState::Running;
+    }
+
+    /// Ensures that a task instance can succeed, and removes it from the instance pool if the task
+    /// has already terminated, as [`Self::succeed_task_instance`] does.
+    ///
+    /// The control block is otherwise left unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`StaleStateError::InvalidTaskInstanceId`] if the task instance ID is not found in the
+    ///   instance pool.
+    /// * [`StaleStateError::TaskAlreadyTerminated`] if the task is already in a terminal state.
+    /// * [`InternalError::TaskNotRunning`] if the task is not in the running state.
+    fn admit_success(&mut self, instance_id: TaskInstanceId) -> Result<(), CacheError> {
+        if !self.instance_pool.contains(instance_id) {
+            return Err(StaleStateError::InvalidTaskInstanceId.into());
+        }
+        if self.state.is_terminal() {
+            self.instance_pool.remove(instance_id);
+            return Err(StaleStateError::TaskAlreadyTerminated(self.state.clone()).into());
+        }
+        if self.state != TaskState::Running {
+            return Err(InternalError::TaskNotRunning.into());
+        }
+        Ok(())
     }
 
     /// Marks a task instance as succeeded.
@@ -1100,7 +1163,6 @@ impl TaskControlBlockBase {
 /// to ensure that concurrent operations on the same task are properly serialized.
 struct TaskControlBlock {
     base: TaskControlBlockBase,
-    index: TaskIndex,
     num_parents: usize,
     num_unfinished_parents: usize,
     children: Vec<SharedTaskControlBlock>,
@@ -1191,9 +1253,10 @@ mod tests {
     use spider_utils::wire::unframe;
 
     use super::*;
+    use crate::cache::child_job_quota::ChildJobQuota;
+    use crate::job_submission::CompressedJobSubmission;
     use crate::job_submission::create_validated_submission;
     use crate::state::test_utils::create_test_child_submission;
-    use crate::state::test_utils::create_test_prepared_child;
 
     /// Precomputed expected values for the diamond task graph XOR transformations.
     struct DiamondExpectedValues {
@@ -1217,24 +1280,29 @@ mod tests {
         succeed_instance_with_children(tcb, id, task_outputs, Vec::new()).await
     }
 
-    /// Marks the task instance `id` of `tcb` as succeeded with `task_outputs` and
-    /// `prepared_children`, with no hook armed.
+    /// Marks the task instance `id` of `tcb` as succeeded with `task_outputs` and the prepared
+    /// `children`, if any, with no hook armed.
     ///
     /// # Returns
     ///
     /// Forwards [`SharedTaskControlBlock::succeed_task_instance`]'s return values.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the children are over a child limit, or if a child is invalid.
     async fn succeed_instance_with_children(
         tcb: &SharedTaskControlBlock,
         id: TaskInstanceId,
         task_outputs: Vec<TaskOutput>,
-        prepared_children: Vec<PreparedChild>,
+        children: Vec<CompressedJobSubmission>,
     ) -> Result<Vec<TaskIndex>, CacheError> {
         let shutdown_handle = ShutdownHandle::new();
+        let child_job_quota = ChildJobQuota::default();
         let (ready_task_indices, partial_mutation_guard) = tcb
             .succeed_task_instance(
                 id,
                 task_outputs,
-                prepared_children,
+                child_job_quota.prepare_test_children(children).await,
                 || PartialMutationGuard::new(&shutdown_handle, JobId::random()),
                 &TestHooks::default(),
                 HookContext::default,
@@ -2233,6 +2301,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_live_instance_of_a_running_task_with_matching_outputs_is_succeedable()
+    -> anyhow::Result<()> {
+        struct Case<'tcb> {
+            description: &'static str,
+            tcb: &'tcb SharedTaskControlBlock,
+            instance_id: TaskInstanceId,
+            num_task_outputs: usize,
+            is_expected: fn(&Result<(), CacheError>) -> bool,
+        }
+
+        let running_task_graph = build_task_graph_with_single_tcb(2, 0, 1, 1).await;
+        let running_tcb = running_task_graph
+            .get_task_control_block(0)
+            .expect("task 0 should exist");
+        let live_instance_id = next_instance_id();
+        running_tcb.register_task_instance(live_instance_id).await?;
+
+        let succeeded_task_graph = build_task_graph_with_single_tcb(2, 0, 1, 1).await;
+        let succeeded_tcb = succeeded_task_graph
+            .get_task_control_block(0)
+            .expect("task 0 should exist");
+        let succeeded_instance_id = next_instance_id();
+        let surviving_instance_id = next_instance_id();
+        succeeded_tcb
+            .register_task_instance(succeeded_instance_id)
+            .await?;
+        succeeded_tcb
+            .register_task_instance(surviving_instance_id)
+            .await?;
+        succeed_instance(&succeeded_tcb, succeeded_instance_id, vec![vec![0u8; 4]]).await?;
+
+        for case in [
+            Case {
+                description: "an unknown instance",
+                tcb: &running_tcb,
+                instance_id: next_instance_id(),
+                num_task_outputs: 1,
+                is_expected: |result| {
+                    matches!(
+                        result,
+                        Err(CacheError::StaleState(
+                            StaleStateError::InvalidTaskInstanceId
+                        ))
+                    )
+                },
+            },
+            Case {
+                description: "a surviving instance of a succeeded task",
+                tcb: &succeeded_tcb,
+                instance_id: surviving_instance_id,
+                num_task_outputs: 1,
+                is_expected: |result| {
+                    matches!(
+                        result,
+                        Err(CacheError::StaleState(
+                            StaleStateError::TaskAlreadyTerminated(TaskState::Succeeded)
+                        ))
+                    )
+                },
+            },
+            Case {
+                description: "a live instance with too many outputs",
+                tcb: &running_tcb,
+                instance_id: live_instance_id,
+                num_task_outputs: 2,
+                is_expected: |result| {
+                    matches!(
+                        result,
+                        Err(CacheError::ReportRejected(
+                            ReportRejection::OutputsLengthMismatch {
+                                expected: 1,
+                                actual: 2
+                            }
+                        ))
+                    )
+                },
+            },
+            Case {
+                description: "a live instance with matching outputs",
+                tcb: &running_tcb,
+                instance_id: live_instance_id,
+                num_task_outputs: 1,
+                is_expected: |result| matches!(result, Ok(())),
+            },
+        ] {
+            let result = case
+                .tcb
+                .admit_task_instance_success(case.instance_id, case.num_task_outputs)
+                .await;
+            assert!(
+                (case.is_expected)(&result),
+                "{} gave {result:?}",
+                case.description
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_rejected_success_report_stores_no_prepared_children() -> anyhow::Result<()> {
         let task_graph = build_task_graph_with_single_tcb(1, 0, 1, 1).await;
         let tcb = task_graph
@@ -2245,16 +2412,18 @@ mod tests {
             &tcb,
             instance_id,
             Vec::new(),
-            vec![create_test_prepared_child(0).await],
+            vec![create_test_child_submission(0)],
         )
         .await;
         assert!(
             matches!(
                 result,
-                Err(CacheError::TaskOutputsLengthMismatch {
-                    expected: 1,
-                    actual: 0
-                })
+                Err(CacheError::ReportRejected(
+                    ReportRejection::OutputsLengthMismatch {
+                        expected: 1,
+                        actual: 0
+                    }
+                ))
             ),
             "a report with too few outputs gave {result:?}"
         );
@@ -2273,7 +2442,7 @@ mod tests {
             &cancelled_tcb,
             cancelled_instance_id,
             vec![vec![0u8; 4]],
-            vec![create_test_prepared_child(0).await],
+            vec![create_test_child_submission(0)],
         )
         .await;
         assert!(
@@ -2291,7 +2460,7 @@ mod tests {
             &tcb,
             instance_id,
             vec![vec![0u8; 4]],
-            vec![create_test_prepared_child(1).await],
+            vec![create_test_child_submission(1)],
         )
         .await?;
         let result = succeed_instance_with_children(
@@ -2299,8 +2468,8 @@ mod tests {
             instance_id,
             vec![vec![0u8; 4]],
             vec![
-                create_test_prepared_child(2).await,
-                create_test_prepared_child(3).await,
+                create_test_child_submission(2),
+                create_test_child_submission(3),
             ],
         )
         .await;
@@ -2342,15 +2511,14 @@ mod tests {
                 .expect("the task should exist");
             let instance_id = next_instance_id();
             tcb.register_task_instance(instance_id).await?;
-            let mut prepared_children = Vec::new();
-            for input_byte in input_bytes {
-                prepared_children.push(create_test_prepared_child(input_byte).await);
-            }
             succeed_instance_with_children(
                 &tcb,
                 instance_id,
                 vec![vec![0u8; 4]; num_outputs],
-                prepared_children,
+                input_bytes
+                    .into_iter()
+                    .map(create_test_child_submission)
+                    .collect(),
             )
             .await?;
         }

@@ -1,10 +1,13 @@
 use std::collections::VecDeque;
+use std::future::poll_fn;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::task::Poll;
 
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
@@ -31,6 +34,7 @@ use spider_core::types::resource_group::ExternalResourceGroupCredentials;
 use spider_core::types::scheduler::RegisteredScheduler;
 use spider_utils::shutdown::ShutdownHandle;
 
+use crate::cache::CheckedSuccessReport;
 use crate::cache::error::InternalError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::task::PreparedChild;
@@ -51,6 +55,7 @@ use crate::db::TreeTransition;
 use crate::inbound_queue::InboundQueueSender;
 use crate::job_submission::CompressedJobSubmission;
 use crate::job_submission::ValidatedCompressedJobSubmission;
+use crate::job_submission::ValidatedJobSubmission;
 use crate::job_submission::compress_job_inputs;
 use crate::job_submission::compress_task_graph;
 use crate::job_submission::create_validated_submission;
@@ -524,7 +529,7 @@ pub fn create_test_task_graph_with_termination_tasks(
     let mut task_graph = SubmittedTaskGraph::new(commit_task, cleanup_task)
         .expect("task graph creation should succeed");
     task_graph
-        .insert_task(create_test_task_descriptor())
+        .insert_task(create_test_task_descriptor(ExecutionPolicy::default()))
         .expect("task insertion should succeed");
     task_graph
 }
@@ -532,19 +537,8 @@ pub fn create_test_task_graph_with_termination_tasks(
 /// # Returns
 ///
 /// A task graph of `num_tasks` independent tasks, each like [`create_test_task_graph`]'s only task.
-///
-/// # Panics
-///
-/// Panics if the task graph creation or a task insertion fails.
 pub fn create_test_task_graph_with_independent_tasks(num_tasks: usize) -> SubmittedTaskGraph {
-    let mut task_graph =
-        SubmittedTaskGraph::new(None, None).expect("task graph creation should succeed");
-    for _ in 0..num_tasks {
-        task_graph
-            .insert_task(create_test_task_descriptor())
-            .expect("task insertion should succeed");
-    }
-    task_graph
+    create_test_task_graph_with_execution_policy(num_tasks, &ExecutionPolicy::default())
 }
 
 /// # Returns
@@ -571,6 +565,21 @@ pub fn create_test_task_graph_input_with_num_inputs(num_inputs: usize) -> TaskGr
             .expect("task input appending should succeed");
     }
     builder.build()
+}
+
+/// # Returns
+///
+/// A success report with `task_outputs` and `children`, with no limit on the size of a child.
+///
+/// # Panics
+///
+/// Panics if the report is over a limit of one report.
+pub fn create_test_checked_success_report(
+    task_outputs: Vec<TaskOutput>,
+    children: Vec<CompressedJobSubmission>,
+) -> CheckedSuccessReport {
+    CheckedSuccessReport::create(task_outputs, children, u64::MAX)
+        .expect("the report should be within the limits of one report")
 }
 
 /// # Returns
@@ -616,14 +625,25 @@ pub fn create_test_child_submission_with_independent_tasks(
 /// # Returns
 ///
 /// The prepared child of [`create_test_child_submission`]'s submission for `input_byte`.
+pub async fn create_test_prepared_child(input_byte: u8) -> PreparedChild {
+    create_test_prepared_child_from_submission(create_test_child_submission(input_byte)).await
+}
+
+/// # Returns
+///
+/// The prepared child of `submission`.
 ///
 /// # Panics
 ///
-/// Panics if the child preparation fails.
-pub async fn create_test_prepared_child(input_byte: u8) -> PreparedChild {
-    PreparedChild::create(create_test_child_submission(input_byte))
-        .await
-        .expect("child preparation should succeed")
+/// Panics if the submission is invalid, or if the child preparation fails.
+pub async fn create_test_prepared_child_from_submission(
+    submission: CompressedJobSubmission,
+) -> PreparedChild {
+    PreparedChild::create(
+        ValidatedJobSubmission::create(submission).expect("the child's submission should be valid"),
+    )
+    .await
+    .expect("child preparation should succeed")
 }
 
 /// # Returns
@@ -636,7 +656,7 @@ pub async fn create_test_prepared_child(input_byte: u8) -> PreparedChild {
 /// Panics if:
 ///
 /// * `input_size` does not fit in `usize`.
-/// * The input serialization, the compression or the child preparation fails.
+/// * The input serialization fails.
 /// * The child's payload does not exceed `input_size`.
 pub async fn create_test_incompressible_prepared_child(input_size: u64) -> PreparedChild {
     let mut input = vec![0u8; usize::try_from(input_size).expect("the size should fit in `usize`")];
@@ -645,12 +665,11 @@ pub async fn create_test_incompressible_prepared_child(input_size: u64) -> Prepa
     builder
         .append_task_input(&input)
         .expect("task input appending should succeed");
-    let child = PreparedChild::create(CompressedJobSubmission {
+    let child = create_test_prepared_child_from_submission(CompressedJobSubmission {
         compressed_serialized_task_graph: compress_task_graph(&create_test_task_graph()),
         compressed_serialized_job_inputs: compress_job_inputs(&builder.build()),
     })
-    .await
-    .expect("child preparation should succeed");
+    .await;
     assert!(
         child.submission().size() > input_size,
         "the child's payload should not compress below its input size"
@@ -670,6 +689,16 @@ pub async fn create_test_prepared_children(num_children: u8) -> Vec<PreparedChil
     children
 }
 
+/// # Returns
+///
+/// The submissions of [`create_test_child_submission`] for the input bytes from `0` to
+/// `num_children - 1`, in order.
+pub fn create_test_child_submissions(num_children: u8) -> Vec<CompressedJobSubmission> {
+    (0..num_children)
+        .map(create_test_child_submission)
+        .collect()
+}
+
 pub async fn create_test_jcb(job_id: JobId) -> (TestJcb, EventReceivers) {
     create_test_jcb_with_independent_tasks(job_id, 1).await
 }
@@ -681,16 +710,31 @@ pub async fn create_test_jcb(job_id: JobId) -> (TestJcb, EventReceivers) {
 /// * A JCB of `job_id` whose task graph is [`create_test_task_graph_with_independent_tasks`]'s
 ///   graph of `num_tasks` tasks.
 /// * The receivers of its tree's events.
-///
-/// # Panics
-///
-/// Panics if the JCB creation fails.
 pub async fn create_test_jcb_with_independent_tasks(
     job_id: JobId,
     num_tasks: usize,
 ) -> (TestJcb, EventReceivers) {
+    create_test_jcb_with_execution_policy(job_id, num_tasks, &ExecutionPolicy::default()).await
+}
+
+/// # Returns
+///
+/// A tuple containing:
+///
+/// * A JCB of `job_id` whose task graph is [`create_test_task_graph_with_execution_policy`]'s graph
+///   of `num_tasks` tasks with `execution_policy`.
+/// * The receivers of its tree's events.
+///
+/// # Panics
+///
+/// Panics if the JCB creation fails.
+pub async fn create_test_jcb_with_execution_policy(
+    job_id: JobId,
+    num_tasks: usize,
+    execution_policy: &ExecutionPolicy,
+) -> (TestJcb, EventReceivers) {
     let job_submission = create_validated_submission(
-        create_test_task_graph_with_independent_tasks(num_tasks),
+        create_test_task_graph_with_execution_policy(num_tasks, execution_policy),
         create_test_task_graph_input_with_num_inputs(num_tasks),
     );
     let (tree, receivers) = TreeControlBlock::new(ShutdownHandle::new());
@@ -709,17 +753,49 @@ pub async fn create_test_jcb_with_independent_tasks(
     (jcb, receivers)
 }
 
+/// Polls `future` once.
+///
 /// # Returns
 ///
-/// The descriptor of a test task with one bytes input and one bytes output, and no input sources.
-fn create_test_task_descriptor() -> TaskDescriptor {
+/// Whether `future` is pending.
+pub async fn is_pending(mut future: Pin<&mut impl Future>) -> bool {
+    poll_fn(|context| Poll::Ready(future.as_mut().poll(context).is_pending())).await
+}
+
+/// # Returns
+///
+/// A task graph of `num_tasks` independent tasks, each like [`create_test_task_graph`]'s only task
+/// but with `execution_policy`.
+///
+/// # Panics
+///
+/// Panics if the task graph creation or a task insertion fails.
+fn create_test_task_graph_with_execution_policy(
+    num_tasks: usize,
+    execution_policy: &ExecutionPolicy,
+) -> SubmittedTaskGraph {
+    let mut task_graph =
+        SubmittedTaskGraph::new(None, None).expect("task graph creation should succeed");
+    for _ in 0..num_tasks {
+        task_graph
+            .insert_task(create_test_task_descriptor(execution_policy.clone()))
+            .expect("task insertion should succeed");
+    }
+    task_graph
+}
+
+/// # Returns
+///
+/// The descriptor of a test task with `execution_policy`, one bytes input and one bytes output, and
+/// no input sources.
+fn create_test_task_descriptor(execution_policy: ExecutionPolicy) -> TaskDescriptor {
     let bytes_type = DataTypeDescriptor::Value(ValueTypeDescriptor::bytes());
     TaskDescriptor {
         tdl_context: TdlContext {
             package: "test_pkg".to_owned(),
             task_func: "test_fn".to_owned(),
         },
-        execution_policy: Some(ExecutionPolicy::default()),
+        execution_policy: Some(execution_policy),
         inputs: vec![bytes_type.clone()],
         outputs: vec![bytes_type],
         input_sources: None,

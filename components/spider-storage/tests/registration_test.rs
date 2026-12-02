@@ -2,15 +2,23 @@
 
 use std::collections::HashMap;
 use std::iter;
+use std::time::Duration;
 
 use spider_core::job::JobState;
 use spider_core::task::ExecutionPolicy;
 use spider_core::types::id::JobId;
+use spider_core::types::id::ResourceGroupId;
 use spider_core::types::id::TaskId;
+use spider_core::types::id::TaskInstanceId;
 use spider_core::types::io::TaskGraphInputBuilder;
+use spider_core::types::io::TaskOutputsSerializer;
+use spider_proto_rust::storage::ReportTaskSuccessRequest;
+use spider_proto_rust::storage::TaskInstanceManagementService;
 use spider_storage::cache::error::CacheError;
+use spider_storage::cache::error::ReportRejection;
 use spider_storage::cache::error::StaleStateError;
 use spider_storage::db::DbError;
+use spider_storage::grpc::GrpcServiceState;
 use spider_storage::job_submission::CompressedJobSubmission;
 use spider_storage::limits::MAX_CHILDREN_PER_JOB;
 use spider_storage::limits::MAX_DEPTH;
@@ -18,17 +26,26 @@ use spider_storage::limits::MAX_JOB_CHILDREN_SIZE;
 use spider_storage::limits::MAX_REPORT_OUTPUTS_SIZE;
 use spider_storage::limits::MAX_TASK_CHILDREN_SIZE;
 use spider_storage::state::StorageServerError;
-use spider_storage::state::error::ReportRejection;
+use spider_storage::test_hooks::ArmedHook;
 use spider_storage::test_hooks::HookAction;
 use spider_storage::test_hooks::HookCount;
 use spider_storage::test_hooks::HookFilter;
 use spider_storage::test_hooks::HookPoint;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use tonic::Code;
+use tonic::Request;
 
 use crate::runtime_infra::ChildRow;
 use crate::runtime_infra::HOOK_TIMEOUT;
+use crate::runtime_infra::JobResult;
 use crate::runtime_infra::JobShape;
 use crate::runtime_infra::TestEnv;
+use crate::runtime_infra::assert_job_result;
+use crate::runtime_infra::assert_stale;
 use crate::runtime_infra::build_chain_task_graph;
+use crate::runtime_infra::join;
+use crate::runtime_infra::reached;
 use crate::runtime_infra::task_outputs;
 use crate::runtime_infra::value;
 use crate::task_graph_builder::compress_job_inputs;
@@ -153,11 +170,61 @@ impl TestEnv {
              {error:?}"
         );
     }
+
+    /// Starts a job of two independent tasks under `execution_policy`, and pauses a success report
+    /// of the first task with `holder_children` while it holds the lock of the job's child job
+    /// quota, before it builds its children.
+    ///
+    /// # Returns
+    ///
+    /// The job and the paused report.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the report doesn't reach its pause.
+    async fn pause_a_report_holding_the_quota_lock(
+        &self,
+        execution_policy: ExecutionPolicy,
+        holder_children: Vec<CompressedJobSubmission>,
+    ) -> QuotaLockHolder {
+        let job_id = self.start_independent_job(2, execution_policy, false).await;
+        let holder_task_instance_id = self.create_instance(job_id, TaskId::Index(0)).await;
+        let holder_pause = self.pause(
+            HookPoint::TaskSuccessBeforeChildrenBuild,
+            HookFilter::job(job_id),
+        );
+        let holder_report = tokio::spawn(self.task_success(
+            job_id,
+            0,
+            holder_task_instance_id,
+            &[0u8; 4],
+            holder_children,
+        ));
+        reached(&holder_pause, 1).await;
+        QuotaLockHolder {
+            job_id,
+            holder_task_instance_id,
+            holder_pause,
+            holder_report,
+        }
+    }
+}
+
+/// The paused success report of [`TestEnv::pause_a_report_holding_the_quota_lock`].
+struct QuotaLockHolder {
+    job_id: JobId,
+    holder_task_instance_id: TaskInstanceId,
+
+    /// The pause of the first task's report while it holds the quota lock.
+    holder_pause: ArmedHook,
+
+    /// The first task's report.
+    holder_report: JoinHandle<JobResult>,
 }
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
-async fn a_report_with_children_blocks_its_job_and_inserts_them() -> anyhow::Result<()> {
+async fn a_report_with_children_blocks_its_job_and_inserts_them_once() -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let parent_id = env.start_chain_job(1, 1).await;
     let children: Vec<_> = (1..=3).map(chain_child).collect();
@@ -166,15 +233,29 @@ async fn a_report_with_children_blocks_its_job_and_inserts_them() -> anyhow::Res
         .map(|child| child.compressed_serialized_task_graph.clone())
         .collect();
 
-    let task_instance_id = env.create_instance(parent_id, TaskId::Index(0)).await;
-    assert_eq!(
-        env.task_success(parent_id, 0, task_instance_id, &[1u8; 4], children)
-            .await?,
-        JobState::BlockingOnChildren
-    );
+    let task_id = TaskId::Index(0);
+    let task_instance_id = env.create_instance(parent_id, task_id).await;
+    let grpc = GrpcServiceState::new(env.service.clone(), env.runtime.get_shutdown_handle());
+    let report = ReportTaskSuccessRequest {
+        job_id: parent_id.get(),
+        task_id: Some(task_id.into()),
+        task_instance_id,
+        execution_manager_id: env.execution_manager_id.get(),
+        session_id: env.service.session_id(),
+        serialized_outputs: TaskOutputsSerializer::from_tuple(&(&[1u8; 4][..],))?,
+        children: children.into_iter().map(Into::into).collect(),
+    };
+    timeout(
+        HOOK_TIMEOUT,
+        grpc.report_task_success(Request::new(report.clone())),
+    )
+    .await??;
     env.assert_job_state(parent_id, JobState::BlockingOnChildren)
         .await;
-    assert!(env.has_outputs(parent_id).await);
+    let parent_outputs = env
+        .row_outputs(parent_id)
+        .await
+        .expect("the parent should have stored outputs");
 
     let rows = env.child_rows(parent_id).await;
     assert_eq!(rows.len(), task_graphs.len());
@@ -193,6 +274,23 @@ async fn a_report_with_children_blocks_its_job_and_inserts_them() -> anyhow::Res
             })
             .collect::<Vec<_>>()
     );
+    let resource_groups = sqlx::query_scalar::<_, ResourceGroupId>(
+        "SELECT `resource_group_id` FROM `jobs` WHERE `parent_id` = ?;",
+    )
+    .bind(parent_id)
+    .fetch_all(&env.pool)
+    .await?;
+    assert_eq!(resource_groups, vec![env.resource_group_id; rows.len()]);
+
+    let replay = timeout(HOOK_TIMEOUT, grpc.report_task_success(Request::new(report)))
+        .await?
+        .expect_err("replaying the accepted report should be stale");
+    assert_eq!(replay.code(), Code::FailedPrecondition);
+    env.assert_job_state(parent_id, JobState::BlockingOnChildren)
+        .await;
+    assert_eq!(env.row_outputs(parent_id).await, Some(parent_outputs));
+    assert_eq!(env.child_rows(parent_id).await, rows);
+
     for child_id in &child_ids {
         env.assert_job_state(*child_id, JobState::Running).await;
     }
@@ -522,7 +620,7 @@ async fn children_over_the_job_limits_across_reports_fail_the_task_before_decodi
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
-async fn rejected_reports_revert_their_children_usage_reservation() -> anyhow::Result<()> {
+async fn rejected_reports_count_no_children_against_the_job_limits() -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let job_id = env
         .start_independent_job(
@@ -605,6 +703,291 @@ async fn rejected_reports_revert_their_children_usage_reservation() -> anyhow::R
     env.assert_job_state(job_id, JobState::BlockingOnChildren)
         .await;
     assert_eq!(env.child_rows(job_id).await.len(), max_children);
+    env.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn a_stale_report_with_children_never_fails_a_valid_report_of_another_task()
+-> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let job_id = env
+        .start_independent_job(
+            2,
+            ExecutionPolicy {
+                max_num_retry: 1,
+                ..ExecutionPolicy::default()
+            },
+            false,
+        )
+        .await;
+    let replaced_task_instance_id = env.create_instance(job_id, TaskId::Index(0)).await;
+    let valid_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
+    assert_job_result(
+        &env.task_failure(
+            job_id,
+            TaskId::Index(0),
+            replaced_task_instance_id,
+            "timed out",
+        )
+        .await,
+        JobState::Running,
+        "the replaced instance's failure",
+    );
+    assert_eq!(env.poll_ready_tasks(job_id, 1).await, vec![0]);
+    let retry_task_instance_id = env.create_instance(job_id, TaskId::Index(0)).await;
+    let children_build = env.observe(
+        HookPoint::TaskSuccessBeforeChildrenBuild,
+        HookFilter::job(job_id),
+    );
+
+    assert_stale(
+        &env.task_success(
+            job_id,
+            0,
+            replaced_task_instance_id,
+            &[0u8; 4],
+            chain_children(1, MAX_CHILDREN_PER_JOB),
+        )
+        .await,
+        &StaleStateError::InvalidTaskInstanceId,
+        "the replaced instance's report",
+    );
+    assert_eq!(
+        children_build.hits(),
+        0,
+        "the stale report should not get to build its children"
+    );
+    let valid_children = chain_children(2, MAX_CHILDREN_PER_JOB);
+    assert_eq!(
+        env.task_success(
+            job_id,
+            1,
+            valid_task_instance_id,
+            &[0u8; 4],
+            valid_children.clone()
+        )
+        .await?,
+        JobState::Running
+    );
+    assert_eq!(
+        env.task_success(job_id, 0, retry_task_instance_id, &[0u8; 4], Vec::new())
+            .await?,
+        JobState::BlockingOnChildren
+    );
+    assert_eq!(
+        child_task_graphs(env.child_rows(job_id).await),
+        child_task_graphs_of(&valid_children)
+    );
+    env.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn a_report_whose_instance_is_removed_while_it_builds_counts_no_children()
+-> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let holder = env
+        .pause_a_report_holding_the_quota_lock(
+            ExecutionPolicy {
+                max_num_retry: 1,
+                ..ExecutionPolicy::default()
+            },
+            chain_children(1, MAX_CHILDREN_PER_JOB),
+        )
+        .await;
+    let job_id = holder.job_id;
+    let queued_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
+    let queued_children = chain_children(2, 2);
+
+    let mut queued_report = tokio::spawn(env.task_success(
+        job_id,
+        1,
+        queued_task_instance_id,
+        &[0u8; 4],
+        queued_children.clone(),
+    ));
+    assert_waiting(&mut queued_report, "the queued report").await;
+    assert_job_result(
+        &env.task_failure(
+            job_id,
+            TaskId::Index(0),
+            holder.holder_task_instance_id,
+            "timed out",
+        )
+        .await,
+        JobState::Running,
+        "the removed instance's failure",
+    );
+    holder.holder_pause.release();
+
+    assert_stale(
+        &join(holder.holder_report).await,
+        &StaleStateError::InvalidTaskInstanceId,
+        "the removed instance's report",
+    );
+    assert_job_result(
+        &join(queued_report).await,
+        JobState::Running,
+        "the queued report",
+    );
+    assert_eq!(env.poll_ready_tasks(job_id, 1).await, vec![0]);
+    let retry_task_instance_id = env.create_instance(job_id, TaskId::Index(0)).await;
+    assert_eq!(
+        env.task_success(job_id, 0, retry_task_instance_id, &[0u8; 4], Vec::new())
+            .await?,
+        JobState::BlockingOnChildren
+    );
+    assert_eq!(
+        child_task_graphs(env.child_rows(job_id).await),
+        child_task_graphs_of(&queued_children)
+    );
+    env.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn a_queued_report_succeeds_if_its_children_fit_after_the_earlier_reports()
+-> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let holder_children = chain_children(1, MAX_CHILDREN_PER_JOB - 2);
+    let holder = env
+        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), holder_children.clone())
+        .await;
+    let job_id = holder.job_id;
+    let queued_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
+    let queued_children = chain_children(2, 2);
+
+    let mut queued_report = tokio::spawn(env.task_success(
+        job_id,
+        1,
+        queued_task_instance_id,
+        &[0u8; 4],
+        queued_children.clone(),
+    ));
+    assert_waiting(&mut queued_report, "the queued report").await;
+    holder.holder_pause.release();
+
+    assert_job_result(
+        &join(holder.holder_report).await,
+        JobState::Running,
+        "the earlier report",
+    );
+    assert_job_result(
+        &join(queued_report).await,
+        JobState::BlockingOnChildren,
+        "the queued report",
+    );
+    env.assert_job_state(job_id, JobState::BlockingOnChildren)
+        .await;
+    assert_eq!(
+        child_task_graphs(env.child_rows(job_id).await),
+        child_task_graphs_of(&holder_children)
+            .into_iter()
+            .chain(child_task_graphs_of(&queued_children))
+            .collect::<Vec<_>>()
+    );
+    env.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn a_queued_report_fails_its_task_if_the_earlier_reports_children_leave_no_room()
+-> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let holder_children = chain_children(1, MAX_CHILDREN_PER_JOB - 1);
+    let queued_children = chain_children(2, 2);
+    let total_size = holder_children
+        .iter()
+        .chain(&queued_children)
+        .map(CompressedJobSubmission::size)
+        .sum::<u64>();
+    let holder = env
+        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), holder_children)
+        .await;
+    let job_id = holder.job_id;
+    let queued_task_instance_id = env.create_instance(job_id, TaskId::Index(1)).await;
+
+    let mut queued_report = tokio::spawn(env.task_success(
+        job_id,
+        1,
+        queued_task_instance_id,
+        &[0u8; 4],
+        queued_children,
+    ));
+    assert_waiting(&mut queued_report, "the queued report").await;
+    holder.holder_pause.release();
+
+    assert_job_result(
+        &join(holder.holder_report).await,
+        JobState::Running,
+        "the earlier report",
+    );
+    assert_job_result(
+        &join(queued_report).await,
+        JobState::Failed,
+        "the queued report",
+    );
+    env.assert_job_state(job_id, JobState::Failed).await;
+    assert_eq!(
+        env.service.get_job_error(job_id).await?,
+        ReportRejection::JobChildrenTooLarge {
+            count: MAX_CHILDREN_PER_JOB + 1,
+            size: total_size,
+            count_limit: MAX_CHILDREN_PER_JOB,
+            size_limit: MAX_JOB_CHILDREN_SIZE,
+        }
+        .to_string()
+    );
+    assert_eq!(env.child_rows(job_id).await, Vec::new());
+    env.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn reports_with_children_of_different_jobs_do_not_wait_on_each_other() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let holder = env
+        .pause_a_report_holding_the_quota_lock(ExecutionPolicy::default(), chain_children(1, 2))
+        .await;
+    let other_job_id = env
+        .start_independent_job(1, ExecutionPolicy::default(), false)
+        .await;
+    let other_task_instance_id = env.create_instance(other_job_id, TaskId::Index(0)).await;
+    let other_children = chain_children(2, 2);
+
+    assert_eq!(
+        env.task_success(
+            other_job_id,
+            0,
+            other_task_instance_id,
+            &[0u8; 4],
+            other_children.clone()
+        )
+        .await?,
+        JobState::BlockingOnChildren
+    );
+    assert!(
+        !holder.holder_report.is_finished(),
+        "the paused report should not be answered"
+    );
+    assert_eq!(
+        child_task_graphs(env.child_rows(other_job_id).await),
+        child_task_graphs_of(&other_children)
+    );
+    holder.holder_pause.release();
+
+    assert_job_result(
+        &join(holder.holder_report).await,
+        JobState::Running,
+        "the paused report",
+    );
+    assert_eq!(env.child_rows(holder.job_id).await, Vec::new());
     env.finish().await;
     Ok(())
 }
@@ -838,6 +1221,47 @@ fn chain_child(num_tasks: usize) -> CompressedJobSubmission {
         compressed_serialized_job_inputs: compress_job_inputs(&inputs)
             .expect("input compression should succeed"),
     }
+}
+
+/// Asserts that the spawned success report `report` isn't answered within half a second, while it
+/// waits for the lock of its job's child job quota.
+///
+/// # Panics
+///
+/// Panics if the report is answered.
+async fn assert_waiting(report: &mut JoinHandle<JobResult>, what: &str) {
+    const WAIT_WINDOW: Duration = Duration::from_millis(500);
+
+    assert!(
+        tokio::time::timeout(WAIT_WINDOW, report).await.is_err(),
+        "{what} should wait for the lock of its job's child job quota"
+    );
+}
+
+/// # Returns
+///
+/// `num_children` copies of [`chain_child`] of `num_tasks` tasks.
+fn chain_children(num_tasks: usize, num_children: usize) -> Vec<CompressedJobSubmission> {
+    vec![chain_child(num_tasks); num_children]
+}
+
+/// # Returns
+///
+/// The compressed serialized task graphs of `rows`, in order.
+fn child_task_graphs(rows: Vec<ChildRow>) -> Vec<Vec<u8>> {
+    rows.into_iter()
+        .map(|row| row.compressed_serialized_task_graph)
+        .collect()
+}
+
+/// # Returns
+///
+/// The compressed serialized task graphs of `children`, in order.
+fn child_task_graphs_of(children: &[CompressedJobSubmission]) -> Vec<&[u8]> {
+    children
+        .iter()
+        .map(|child| child.compressed_serialized_task_graph.as_slice())
+        .collect()
 }
 
 /// # Returns
