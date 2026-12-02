@@ -51,7 +51,7 @@ impl RecoverableJobContext {
     ///
     /// * [`DbError::CorruptedDbState`] if:
     ///   * `state` is not recoverable.
-    ///   * The job blocks on its children or is commit-ready without outputs.
+    ///   * The job has no outputs while it blocks on its children or is commit-ready.
     ///   * The job is commit-ready without a commit task, or cleanup-ready without a cleanup task.
     pub fn create(
         id: JobId,
@@ -106,16 +106,6 @@ impl RecoverableJobContext {
         &self.state
     }
 
-    #[must_use]
-    pub const fn submission(&self) -> &ValidatedJobSubmission {
-        &self.submission
-    }
-
-    #[must_use]
-    pub const fn lineage(&self) -> Option<JobLineage> {
-        self.lineage
-    }
-
     /// # Returns
     ///
     /// A tuple containing:
@@ -142,6 +132,16 @@ impl RecoverableJobContext {
             self.submission,
             self.lineage,
         )
+    }
+
+    #[must_use]
+    pub(crate) const fn submission(&self) -> &ValidatedJobSubmission {
+        &self.submission
+    }
+
+    #[must_use]
+    pub(crate) const fn lineage(&self) -> Option<JobLineage> {
+        self.lineage
     }
 }
 
@@ -509,7 +509,7 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     /// * [`DbError::CorruptedDbState`] if a persisted job's row is corrupted:
     ///   * Its submission is invalid.
     ///   * It has only one of a parent and a root.
-    ///   * It blocks on its children or is commit-ready without outputs.
+    ///   * It has no outputs while it blocks on its children or is commit-ready.
     ///   * It is commit-ready without a commit task, or cleanup-ready without a cleanup task.
     /// * [`DbError::ValueDeserializationFailure`] if persisted outputs are invalid.
     /// * [`DbError::Sql`] if a DB operation fails.
