@@ -225,9 +225,9 @@ impl TreeStructure {
     ///
     /// The depth of the tree's job `job_id`, or [`None`] if the job is not in the tree. The root's
     /// depth is 0, and every other job's depth is its parent's depth plus 1. A parent that is not
-    /// in the tree, or whose ID is not below its child's, counts as depth 0: such a parent is
-    /// terminal or corrupt, and a job under it can't register children, so its depth bounds
-    /// nothing.
+    /// in the tree, or whose ID is not below its child's, counts as depth 0. In a consistent tree,
+    /// only a terminal parent is not in the tree, and a job under it can't register children, so
+    /// its depth bounds nothing. Any other such parent comes from a corrupted database.
     #[must_use]
     pub(crate) fn depth(&self, job_id: JobId) -> Option<u32> {
         let mut node = self.nodes.get(&job_id)?;
