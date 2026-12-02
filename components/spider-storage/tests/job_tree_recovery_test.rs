@@ -461,3 +461,71 @@ async fn root_rpcs_after_a_restart_reach_the_recovered_root() -> anyhow::Result<
     env.finish().await;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn a_restart_recovers_each_live_tree_with_its_own_committer() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let first_root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let second_root_id = env.start_root(&WITH_COMMIT).await;
+    let first_child_ids = env
+        .register_child_array(first_root_id, &[JobShape::ONE_TASK; 2])
+        .await;
+    let second_child_ids = env
+        .register_child_array(second_root_id, &[JobShape::ONE_TASK; 2])
+        .await;
+
+    let env = env.restart().await;
+    let child_ids: Vec<JobId> = first_child_ids
+        .into_iter()
+        .chain(second_child_ids)
+        .collect();
+    let mut expected_states = HashMap::from([
+        (first_root_id, JobState::BlockingOnChildren),
+        (second_root_id, JobState::BlockingOnChildren),
+    ]);
+    expected_states.extend(
+        child_ids
+            .iter()
+            .map(|child_id| (*child_id, JobState::Running)),
+    );
+    env.assert_states(&expected_states, "after the restart")
+        .await;
+    let ready_tasks: Vec<(JobId, TaskId)> = child_ids
+        .iter()
+        .map(|child_id| (*child_id, TaskId::Index(0)))
+        .collect();
+    env.drain_lane(Lane::Task, &ready_tasks).await;
+    env.assert_lanes_empty().await;
+
+    for (index, child_id) in second_child_ids.iter().enumerate() {
+        assert_eq!(
+            env.run_task(*child_id, 0, &value(0x60, index)).await,
+            JobState::Succeeded
+        );
+    }
+    env.assert_job_state(second_root_id, JobState::CommitReady)
+        .await;
+    let (commit_instance_id, _) = env.commit_instance(second_root_id).await;
+    assert_eq!(
+        env.commit_success(second_root_id, commit_instance_id)
+            .await?,
+        JobState::Succeeded
+    );
+    env.assert_job_state(first_root_id, JobState::BlockingOnChildren)
+        .await;
+
+    for (index, child_id) in first_child_ids.iter().enumerate() {
+        assert_eq!(
+            env.run_task(*child_id, 0, &value(0x70, index)).await,
+            JobState::Succeeded
+        );
+    }
+    env.assert_job_state(first_root_id, JobState::Succeeded)
+        .await;
+    env.assert_lanes_empty().await;
+    env.assert_quiescent(first_root_id).await;
+    env.assert_quiescent(second_root_id).await;
+    env.finish().await;
+    Ok(())
+}
