@@ -70,6 +70,7 @@
 //! `AsyncFnOnce() -> DbConnectorType`, so the same tests can be rerun with a real DB connector
 //! later.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
@@ -99,6 +100,7 @@ use spider_storage::cache::job::SharedJobControlBlock;
 use spider_storage::cache::task::SharedTaskControlBlock;
 use spider_storage::cache::task::SharedTerminationTaskControlBlock;
 use spider_storage::cache::tree::TreeControlBlock;
+use spider_storage::db::ChildStateCount;
 use spider_storage::db::DbError;
 use spider_storage::db::ExternalJobOrchestration;
 use spider_storage::db::InternalJobOrchestration;
@@ -188,6 +190,13 @@ impl InternalJobOrchestration for NoopDbConnector {
 
     async fn get_recoverable_jobs(&self) -> Result<Vec<RecoverableJobContext>, DbError> {
         Ok(Vec::new())
+    }
+
+    async fn count_children_by_state(
+        &self,
+        _parent_ids: &[JobId],
+    ) -> Result<HashMap<JobId, Vec<ChildStateCount>>, DbError> {
+        Ok(HashMap::new())
     }
 }
 

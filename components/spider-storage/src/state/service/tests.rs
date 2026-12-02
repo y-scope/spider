@@ -443,15 +443,16 @@ async fn cancel_job_enqueues_cleanup_task_of_recovered_commit_ready_job() -> any
     db.states.insert(job_id, JobState::CommitReady);
     let (tree, receivers) = TreeControlBlock::new(ShutdownHandle::new());
     let jcb = SharedJobControlBlock::recover(
-        RecoverableJobContext {
-            id: job_id,
-            resource_group_id: ResourceGroupId::random(),
-            state: JobState::CommitReady,
-            submission: create_validated_submission(task_graph, create_test_task_graph_input()),
-            outputs: Some(TaskOutputsSerializer::deserialize(
+        RecoverableJobContext::create(
+            job_id,
+            ResourceGroupId::random(),
+            JobState::CommitReady,
+            create_validated_submission(task_graph, create_test_task_graph_input()),
+            Some(TaskOutputsSerializer::deserialize(
                 &create_test_serialized_outputs(),
             )?),
-        },
+            None,
+        )?,
         sender,
         MockTaskInstancePoolConnector,
         TestHooks::default(),

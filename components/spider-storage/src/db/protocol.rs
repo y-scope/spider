@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::net::IpAddr;
 
 use async_trait::async_trait;
 use spider_core::job::JobState;
+use spider_core::task::TerminationTaskDescriptor;
 use spider_core::types::id::ExecutionManagerId;
 use spider_core::types::id::JobId;
 use spider_core::types::id::ResourceGroupId;
@@ -23,11 +25,155 @@ use crate::job_submission::ValidatedJobSubmission;
 /// * [`JobState::CommitReady`]
 /// * [`JobState::CleanupReady`]
 pub struct RecoverableJobContext {
-    pub id: JobId,
-    pub resource_group_id: ResourceGroupId,
+    id: JobId,
+    resource_group_id: ResourceGroupId,
+    state: RecoverableJobState,
+    submission: ValidatedJobSubmission,
+
+    /// The job's parent and its tree's root, or [`None`] for a root.
+    lineage: Option<JobLineage>,
+}
+
+impl RecoverableJobContext {
+    /// Factory function.
+    ///
+    /// Takes the data that the job's state needs from `submission` and `outputs`.
+    ///
+    /// # Returns
+    ///
+    /// The context of the job `id` in `state`, under the parent of `lineage` if it is a child, on
+    /// success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`DbError::CorruptedDbState`] if:
+    ///   * `state` is not recoverable.
+    ///   * The job is commit-ready without outputs.
+    ///   * The job is commit-ready without a commit task, or cleanup-ready without a cleanup task.
+    pub fn create(
+        id: JobId,
+        resource_group_id: ResourceGroupId,
+        state: JobState,
+        submission: ValidatedJobSubmission,
+        outputs: Option<Vec<TaskOutput>>,
+        lineage: Option<JobLineage>,
+    ) -> Result<Self, DbError> {
+        let corrupted = |what: &str| DbError::CorruptedDbState(format!("job `{id}` {what}"));
+        let task_graph = submission.task_graph();
+        let state = match state {
+            JobState::Ready => RecoverableJobState::Ready,
+            JobState::Running => RecoverableJobState::Running,
+            JobState::CommitReady => RecoverableJobState::CommitReady {
+                commit_task: task_graph
+                    .get_commit_task_descriptor()
+                    .cloned()
+                    .ok_or_else(|| corrupted("is commit-ready without a commit task"))?,
+                outputs: outputs.ok_or_else(|| corrupted("is commit-ready without outputs"))?,
+            },
+            JobState::CleanupReady => RecoverableJobState::CleanupReady {
+                cleanup_task: task_graph
+                    .get_cleanup_task_descriptor()
+                    .cloned()
+                    .ok_or_else(|| corrupted("is cleanup-ready without a cleanup task"))?,
+            },
+            state @ (JobState::BlockingOnChildren
+            | JobState::Succeeded
+            | JobState::Failed
+            | JobState::Cancelled) => {
+                return Err(corrupted(&format!("is loaded for recovery while {state}")));
+            }
+        };
+        Ok(Self {
+            id,
+            resource_group_id,
+            state,
+            submission,
+            lineage,
+        })
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> JobId {
+        self.id
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &RecoverableJobState {
+        &self.state
+    }
+
+    /// # Returns
+    ///
+    /// A tuple containing:
+    ///
+    /// * The job's ID.
+    /// * The job's resource group ID.
+    /// * The job's state, with the data that the state needs.
+    /// * The job's submission.
+    /// * The job's parent and its tree's root, or [`None`] for a root.
+    #[must_use]
+    pub fn into_parts(
+        self,
+    ) -> (
+        JobId,
+        ResourceGroupId,
+        RecoverableJobState,
+        ValidatedJobSubmission,
+        Option<JobLineage>,
+    ) {
+        (
+            self.id,
+            self.resource_group_id,
+            self.state,
+            self.submission,
+            self.lineage,
+        )
+    }
+}
+
+/// The state of a recoverable job, with the data that the state needs.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecoverableJobState {
+    Ready,
+    Running,
+    CommitReady {
+        commit_task: TerminationTaskDescriptor,
+        outputs: Vec<TaskOutput>,
+    },
+    CleanupReady {
+        cleanup_task: TerminationTaskDescriptor,
+    },
+}
+
+impl RecoverableJobState {
+    /// # Returns
+    ///
+    /// The job state.
+    #[must_use]
+    pub const fn job_state(&self) -> JobState {
+        match self {
+            Self::Ready => JobState::Ready,
+            Self::Running => JobState::Running,
+            Self::CommitReady { .. } => JobState::CommitReady,
+            Self::CleanupReady { .. } => JobState::CleanupReady,
+        }
+    }
+}
+
+/// The parent of a child job and the root of its tree.
+#[derive(Debug, PartialEq, Eq)]
+pub struct JobLineage {
+    pub parent_id: JobId,
+    pub root_id: JobId,
+}
+
+/// The number of child rows of a job in one state.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChildStateCount {
     pub state: JobState,
-    pub submission: ValidatedJobSubmission,
-    pub outputs: Option<Vec<TaskOutput>>,
+    pub num_children: u64,
 }
 
 /// One guarded job state update of a tree transition.
@@ -336,17 +482,49 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///
     /// # Returns
     ///
-    /// All persisted jobs in [`JobState::Ready`], [`JobState::Running`], [`JobState::CommitReady`],
-    /// or [`JobState::CleanupReady`] on success.
+    /// All persisted jobs in [`JobState::Ready`], [`JobState::Running`], [`JobState::CommitReady`]
+    /// or [`JobState::CleanupReady`], each with its [`JobLineage`] if it is a child, on success.
     ///
     /// # Errors
     ///
     /// Returns an error if:
     ///
-    /// * [`DbError::TaskGraphDeserializationFailure`] if a persisted task graph is invalid.
-    /// * [`DbError::ValueDeserializationFailure`] if persisted inputs or outputs are invalid.
+    /// * [`DbError::CorruptedDbState`] if a persisted job's row is corrupted:
+    ///   * Its submission is invalid.
+    ///   * It has only one of a parent and a root.
+    ///   * It is commit-ready without outputs.
+    ///   * It is commit-ready without a commit task, or cleanup-ready without a cleanup task.
+    /// * [`DbError::ValueDeserializationFailure`] if persisted outputs are invalid.
     /// * [`DbError::Sql`] if a DB operation fails.
     async fn get_recoverable_jobs(&self) -> Result<Vec<RecoverableJobContext>, DbError>;
+
+    /// Counts the child rows of each job of `parent_ids` by state.
+    ///
+    /// This method doesn't guarantee atomicity: the counts of different jobs may reflect their
+    /// child rows at different points in time. It's meant for recovery at startup, before serving
+    /// starts and while the fence keeps a previous instance from writing, so no job changes while
+    /// it runs.
+    ///
+    /// # Parameters
+    ///
+    /// * `parent_ids` - The IDs of the jobs whose child rows to count.
+    ///
+    /// # Returns
+    ///
+    /// A map from each job of `parent_ids` that has child rows to the number of its child rows in
+    /// each state in which it has at least one, on success. A job without child rows has no entry,
+    /// and a job given more than once is counted once.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * [`DbError::CorruptedDbState`] if a job has a negative number of child rows in a state.
+    /// * [`DbError::Sql`] if a DB operation fails.
+    async fn count_children_by_state(
+        &self,
+        parent_ids: &[JobId],
+    ) -> Result<HashMap<JobId, Vec<ChildStateCount>>, DbError>;
 }
 
 /// Defines the storage interface for resource group management in the database.
@@ -595,4 +773,185 @@ pub trait SessionManagement {
     ///
     /// The current session ID.
     fn session_id(&self) -> SessionId;
+}
+
+#[cfg(test)]
+mod tests {
+    use spider_core::job::JobState;
+    use spider_core::task::TdlContext;
+    use spider_core::task::TerminationTaskDescriptor;
+    use spider_core::types::id::JobId;
+    use spider_core::types::id::ResourceGroupId;
+    use spider_core::types::io::TaskOutput;
+
+    use super::RecoverableJobContext;
+    use super::RecoverableJobState;
+    use crate::db::error::DbError;
+    use crate::job_submission::ValidatedJobSubmission;
+    use crate::job_submission::create_validated_submission;
+    use crate::state::test_utils::create_test_task_graph_input;
+    use crate::state::test_utils::create_test_task_graph_with_termination_tasks;
+
+    const JOB_ID: JobId = JobId::from(3);
+
+    fn termination_task(task_func: &str) -> TerminationTaskDescriptor {
+        TerminationTaskDescriptor {
+            tdl_context: TdlContext {
+                package: "test_pkg".to_owned(),
+                task_func: task_func.to_owned(),
+            },
+            execution_policy: None,
+        }
+    }
+
+    fn outputs() -> Vec<TaskOutput> {
+        vec![vec![7u8; 4]]
+    }
+
+    /// # Returns
+    ///
+    /// A submission with a commit task and a cleanup task.
+    fn submission() -> ValidatedJobSubmission {
+        create_validated_submission(
+            create_test_task_graph_with_termination_tasks(
+                Some(termination_task("commit")),
+                Some(termination_task("cleanup")),
+            ),
+            create_test_task_graph_input(),
+        )
+    }
+
+    /// # Returns
+    ///
+    /// A submission with neither a commit task nor a cleanup task.
+    fn submission_without_termination_tasks() -> ValidatedJobSubmission {
+        create_validated_submission(
+            create_test_task_graph_with_termination_tasks(None, None),
+            create_test_task_graph_input(),
+        )
+    }
+
+    #[test]
+    fn a_context_is_created_with_the_data_that_its_state_needs() -> anyhow::Result<()> {
+        for (state, expected_state) in [
+            (JobState::Ready, RecoverableJobState::Ready),
+            (JobState::Running, RecoverableJobState::Running),
+            (
+                JobState::CommitReady,
+                RecoverableJobState::CommitReady {
+                    commit_task: termination_task("commit"),
+                    outputs: outputs(),
+                },
+            ),
+            (
+                JobState::CleanupReady,
+                RecoverableJobState::CleanupReady {
+                    cleanup_task: termination_task("cleanup"),
+                },
+            ),
+        ] {
+            let context = RecoverableJobContext::create(
+                JOB_ID,
+                ResourceGroupId::random(),
+                state,
+                submission(),
+                Some(outputs()),
+                None,
+            )?;
+            assert_eq!(context.state(), &expected_state, "state: {state}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_context_in_an_unrecoverable_state_or_without_the_data_of_its_state_is_rejected() {
+        for (state, submission, outputs, expected_message) in [
+            (
+                JobState::CommitReady,
+                submission(),
+                None,
+                "is commit-ready without outputs".to_owned(),
+            ),
+            (
+                JobState::CommitReady,
+                submission_without_termination_tasks(),
+                Some(outputs()),
+                "is commit-ready without a commit task".to_owned(),
+            ),
+            (
+                JobState::CleanupReady,
+                submission_without_termination_tasks(),
+                Some(outputs()),
+                "is cleanup-ready without a cleanup task".to_owned(),
+            ),
+            (
+                JobState::BlockingOnChildren,
+                submission(),
+                Some(outputs()),
+                format!(
+                    "is loaded for recovery while {}",
+                    JobState::BlockingOnChildren
+                ),
+            ),
+            (
+                JobState::Succeeded,
+                submission(),
+                Some(outputs()),
+                format!("is loaded for recovery while {}", JobState::Succeeded),
+            ),
+            (
+                JobState::Failed,
+                submission(),
+                Some(outputs()),
+                format!("is loaded for recovery while {}", JobState::Failed),
+            ),
+            (
+                JobState::Cancelled,
+                submission(),
+                Some(outputs()),
+                format!("is loaded for recovery while {}", JobState::Cancelled),
+            ),
+        ] {
+            let expected_message = format!("job `{JOB_ID}` {expected_message}");
+            let error = RecoverableJobContext::create(
+                JOB_ID,
+                ResourceGroupId::random(),
+                state,
+                submission,
+                outputs,
+                None,
+            )
+            .err();
+            assert!(
+                matches!(
+                    &error,
+                    Some(DbError::CorruptedDbState(message)) if *message == expected_message
+                ),
+                "expected `{expected_message}`, got {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn job_state_maps_every_recoverable_state() {
+        for (state, expected) in [
+            (RecoverableJobState::Ready, JobState::Ready),
+            (RecoverableJobState::Running, JobState::Running),
+            (
+                RecoverableJobState::CommitReady {
+                    commit_task: termination_task("commit"),
+                    outputs: outputs(),
+                },
+                JobState::CommitReady,
+            ),
+            (
+                RecoverableJobState::CleanupReady {
+                    cleanup_task: termination_task("cleanup"),
+                },
+                JobState::CleanupReady,
+            ),
+        ] {
+            assert_eq!(state.job_state(), expected, "state: {state:?}");
+        }
+    }
 }
