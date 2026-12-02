@@ -242,9 +242,7 @@ async fn a_crash_in_the_middle_of_a_success_cascade_recovers_what_it_committed()
 -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let root_id = env.start_root(&WITH_COMMIT).await;
-    let [parent_id] = env
-        .register_child_array(root_id, &[JobShape::ONE_TASK])
-        .await;
+    let [parent_id] = env.register_child_array(root_id, &[WITH_COMMIT]).await;
     let [leaf_id] = env
         .register_child_array(parent_id, &[JobShape::ONE_TASK])
         .await;
@@ -261,13 +259,21 @@ async fn a_crash_in_the_middle_of_a_success_cascade_recovers_what_it_committed()
     let env = env.restart().await;
     env.assert_states(
         &HashMap::from([
-            (root_id, JobState::CommitReady),
-            (parent_id, JobState::Succeeded),
+            (root_id, JobState::BlockingOnChildren),
+            (parent_id, JobState::CommitReady),
             (leaf_id, JobState::Succeeded),
         ]),
         "after the restart",
     )
     .await;
+    let (parent_commit_instance_id, _) = env.commit_instance(parent_id).await;
+    env.assert_lanes_empty().await;
+    assert_eq!(
+        env.commit_success(parent_id, parent_commit_instance_id)
+            .await?,
+        JobState::Succeeded
+    );
+    env.assert_job_state(root_id, JobState::CommitReady).await;
     let (commit_instance_id, _) = env.commit_instance(root_id).await;
     env.assert_lanes_empty().await;
     assert_eq!(
