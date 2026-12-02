@@ -251,8 +251,10 @@ pub async fn create_runtime_with_hooks(
 
 const STOP_BACKGROUND_TASKS_TIMEOUT_SEC: u64 = 30;
 
-/// Recovers every recoverable job from the database as the root of its own one-job tree, with
+/// Recovers every recoverable root job from the database as the root of its own one-job tree, with
 /// `hooks` as their test hooks.
+///
+/// A recoverable child job fails the recovery.
 ///
 /// # Type Parameters
 ///

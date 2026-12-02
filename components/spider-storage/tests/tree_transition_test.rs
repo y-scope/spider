@@ -450,6 +450,93 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
+async fn a_grandchild_carries_its_parent_and_root_and_a_childs_children_are_counted()
+-> anyhow::Result<()> {
+    let isolated_test_db = IsolatedTestDb::create().await;
+    let config = isolated_test_db.config();
+    let storage = MariaDbStorageConnector::connect(&config).await?;
+    let resource_group_id = create_test_resource_group(&storage).await;
+    let root_id = register_jobs(&storage, resource_group_id, 1).await[0];
+    storage
+        .apply_tree_transition(TreeTransition {
+            updates: updates(&[root_id], JobState::Ready, JobState::Running),
+            child_insertions: Vec::new(),
+        })
+        .await?;
+    let job_submission = submission_with_input(&[1]);
+    let child_insertion = |parent_id| ChildJobInsertion {
+        parent_id,
+        root_id,
+        resource_group_id,
+        compressed_job_submission: job_submission.compressed(),
+    };
+    let child_ids = storage
+        .apply_tree_transition(TreeTransition {
+            updates: updates(&[root_id], JobState::Running, JobState::BlockingOnChildren),
+            child_insertions: vec![child_insertion(root_id); 2],
+        })
+        .await?;
+    let grandchild_ids = storage
+        .apply_tree_transition(TreeTransition {
+            updates: updates(&child_ids, JobState::Running, JobState::BlockingOnChildren),
+            child_insertions: [child_ids[0], child_ids[0], child_ids[0], child_ids[1]]
+                .into_iter()
+                .map(child_insertion)
+                .collect(),
+        })
+        .await?;
+    storage
+        .apply_tree_transition(TreeTransition {
+            updates: updates(&grandchild_ids[2..3], JobState::Running, JobState::Failed),
+            child_insertions: Vec::new(),
+        })
+        .await?;
+
+    let mut recoverable_jobs: Vec<(JobId, Option<JobLineage>)> = storage
+        .get_recoverable_jobs()
+        .await?
+        .into_iter()
+        .map(|context| {
+            let (id, _, _, _, lineage) = context.into_parts();
+            (id, lineage)
+        })
+        .collect();
+    recoverable_jobs.sort_by_key(|(job_id, _)| job_id.get());
+    let lineage = |parent_id| Some(JobLineage { parent_id, root_id });
+    assert_eq!(
+        recoverable_jobs,
+        vec![
+            (grandchild_ids[0], lineage(child_ids[0])),
+            (grandchild_ids[1], lineage(child_ids[0])),
+            (grandchild_ids[3], lineage(child_ids[1])),
+        ]
+    );
+
+    let mut child_state_counts: Vec<((u64, &str), u64)> = storage
+        .count_children_by_state(&[&[root_id][..], &child_ids, &grandchild_ids].concat())
+        .await?
+        .into_iter()
+        .flat_map(|(parent_id, counts)| counts.into_iter().map(move |count| (parent_id, count)))
+        .map(|(parent_id, count)| ((parent_id.get(), count.state.as_str()), count.num_children))
+        .collect();
+    child_state_counts.sort_unstable();
+    let expected_num_children = BTreeMap::from([
+        ((root_id.get(), JobState::BlockingOnChildren.as_str()), 2),
+        ((child_ids[0].get(), JobState::Running.as_str()), 2),
+        ((child_ids[0].get(), JobState::Failed.as_str()), 1),
+        ((child_ids[1].get(), JobState::Running.as_str()), 1),
+    ]);
+    assert_eq!(
+        child_state_counts,
+        expected_num_children.into_iter().collect::<Vec<_>>()
+    );
+    drop(storage);
+    isolated_test_db.drop_database().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
 async fn a_child_insertion_over_the_row_payload_is_too_large_and_writes_nothing()
 -> anyhow::Result<()> {
     let isolated_test_db = IsolatedTestDb::create().await;
