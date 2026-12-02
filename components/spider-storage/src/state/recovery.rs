@@ -116,14 +116,9 @@ pub(super) async fn recover_trees<
     Vec<RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>>,
     StorageServerError,
 > {
-    let rows = db
-        .get_recoverable_jobs()
-        .await?
-        .into_iter()
-        .map(|context| (RecoveredRow::new(&context), context))
-        .collect();
+    let contexts = db.get_recoverable_jobs().await?;
     let mut recovered_trees = Vec::new();
-    for tree in RecoveredTree::group(rows) {
+    for tree in RecoveredTree::group(contexts, |context| RecoveredRow::from(context)) {
         recovered_trees.push(
             recover_tree(
                 tree,

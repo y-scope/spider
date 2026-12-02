@@ -19,13 +19,16 @@ pub struct RecoveredRow {
 }
 
 impl RecoveredRow {
-    /// Factory function.
-    ///
     /// # Returns
     ///
-    /// The row of the job of `context`.
-    #[must_use]
-    pub const fn new(context: &RecoverableJobContext) -> Self {
+    /// The ID of the root of the row's tree: the row's root, or the row's own ID if it has none.
+    fn tree_id(&self) -> JobId {
+        self.lineage.map_or(self.id, |lineage| lineage.root_id)
+    }
+}
+
+impl From<&RecoverableJobContext> for RecoveredRow {
+    fn from(context: &RecoverableJobContext) -> Self {
         let task_graph = context.submission().task_graph();
         Self {
             id: context.id(),
@@ -34,13 +37,6 @@ impl RecoveredRow {
             has_commit: task_graph.get_commit_task_descriptor().is_some(),
             has_cleanup: task_graph.get_cleanup_task_descriptor().is_some(),
         }
-    }
-
-    /// # Returns
-    ///
-    /// The ID of the root of the row's tree: the row's root, or the row's own ID if it has none.
-    fn tree_id(&self) -> JobId {
-        self.lineage.map_or(self.id, |lineage| lineage.root_id)
     }
 }
 
@@ -55,14 +51,24 @@ pub struct RecoveredTree<JobType> {
 }
 
 impl<JobType> RecoveredTree<JobType> {
-    /// Groups `rows` and their jobs into trees by the root of each row's tree: the row's root, or
-    /// the row's own ID if it has none. A tree's root row is absent if the root is terminal.
+    /// Groups `jobs` into trees, each job with its row that `row_of` builds, by the root of each
+    /// row's tree: the row's root, or the row's own ID if it has none. A tree's root row is absent
+    /// if the root is terminal.
+    ///
+    /// # Type Parameters
+    ///
+    /// * `RowOfType` - The type of the closure that builds the row of each job.
     ///
     /// # Returns
     ///
     /// The trees, by ascending root ID, each with its rows by ascending ID.
     #[must_use]
-    pub fn group(mut rows: Vec<(RecoveredRow, JobType)>) -> Vec<Self> {
+    pub fn group<RowOfType: FnMut(&JobType) -> RecoveredRow>(
+        jobs: Vec<JobType>,
+        mut row_of: RowOfType,
+    ) -> Vec<Self> {
+        let mut rows: Vec<(RecoveredRow, JobType)> =
+            jobs.into_iter().map(|job| (row_of(&job), job)).collect();
         rows.sort_unstable_by_key(|(row, _)| row.id.get());
         let mut rows_by_tree: BTreeMap<u64, Vec<(RecoveredRow, JobType)>> = BTreeMap::new();
         for (row, job) in rows {
@@ -114,6 +120,8 @@ impl<JobType> RecoveredTree<JobType> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use spider_core::job::JobState;
     use spider_core::types::id::JobId;
 
@@ -134,21 +142,21 @@ mod tests {
             lineage: Some(lineage(6, 5)),
             ..row(7, 6, JobState::CleanupReady)
         };
-        let trees = RecoveredTree::group(
-            [
-                row(3, 2, JobState::Running),
-                row_of_a_terminal_root,
-                other_root,
-                row(2, 1, JobState::BlockingOnChildren),
-                ROOT_ROW,
-            ]
-            .into_iter()
-            .map(|row| {
-                let job_id = row.id;
-                (row, job_id)
-            })
-            .collect(),
-        );
+        let rows = [
+            row(3, 2, JobState::Running),
+            row_of_a_terminal_root,
+            other_root,
+            row(2, 1, JobState::BlockingOnChildren),
+            ROOT_ROW,
+        ];
+        let job_ids: Vec<JobId> = rows.iter().map(|row| row.id).collect();
+        let mut rows_by_job_id: HashMap<JobId, RecoveredRow> =
+            rows.into_iter().map(|row| (row.id, row)).collect();
+        let trees = RecoveredTree::group(job_ids, |job_id| {
+            rows_by_job_id
+                .remove(job_id)
+                .expect("each job should have one row")
+        });
         let groups: Vec<(JobId, Vec<JobId>, Vec<JobId>)> = trees
             .into_iter()
             .map(|tree| {
