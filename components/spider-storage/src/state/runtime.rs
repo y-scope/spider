@@ -187,7 +187,7 @@ pub async fn create_runtime(
 /// * Forwards [`create_task_instance_pool`]'s return values on failure.
 /// * Forwards [`create_job_cache_gc`]'s return values on failure.
 /// * Forwards [`recover_trees`]'s return values on failure.
-/// * Forwards [`ServiceState::insert_recovered_tree`]'s return values on failure.
+/// * Forwards [`ServiceState::recover`]'s return values on failure.
 pub async fn create_runtime_with_hooks(
     config: &RuntimeConfig,
     hooks: TestHooks,
@@ -222,20 +222,21 @@ pub async fn create_runtime_with_hooks(
         &hooks,
     )
     .await?;
-    let service_state = ServiceState::new(ServiceStateParams {
-        db,
-        session_id,
-        job_cache,
-        inbound_queue_sender,
-        inbound_queue_receiver,
-        task_instance_pool_connector,
-        job_cache_gc_handle,
-        shutdown_handle: shutdown_handle.clone(),
-        hooks,
-    });
-    for recovered_tree in recovered_trees {
-        service_state.insert_recovered_tree(recovered_tree).await?;
-    }
+    let service_state = ServiceState::recover(
+        ServiceStateParams {
+            db,
+            session_id,
+            job_cache,
+            inbound_queue_sender,
+            inbound_queue_receiver,
+            task_instance_pool_connector,
+            job_cache_gc_handle,
+            shutdown_handle: shutdown_handle.clone(),
+            hooks,
+        },
+        recovered_trees,
+    )
+    .await?;
 
     Ok(Runtime {
         task_tracker: service_state.task_tracker().clone(),

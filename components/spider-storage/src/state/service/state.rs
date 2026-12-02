@@ -1050,32 +1050,37 @@ impl<
         }
     }
 
-    /// Inserts the control blocks of the non-terminal jobs of `tree`, a recovered tree, into the
-    /// cache, and spawns into the service's task tracker the tree's committer.
+    /// Factory function.
     ///
-    /// The caller must run before the service serves requests, so that
-    /// [`crate::state::Runtime::stop`] cannot miss the committer.
+    /// Creates the service state as [`Self::new`] does, then, for each tree of `recovered_trees`:
+    ///
+    /// * Inserts the control blocks of the tree's non-terminal jobs into the cache.
+    /// * Spawns into the service's task tracker the tree's committer.
+    ///
+    /// # Returns
+    ///
+    /// The newly created [`ServiceState`], with the recovered trees, on success.
     ///
     /// # Errors
     ///
     /// Returns an error if:
     ///
-    /// * Forwards [`JobCache::insert_many`]'s return values on failure.
-    pub(in crate::state) async fn insert_recovered_tree(
-        &self,
-        tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
-    ) -> Result<(), StorageServerError> {
-        self.inner
-            .job_cache
-            .insert_many(tree.jcbs().to_vec())
-            .await
-            .map_err(CacheError::from)?;
-        spawn_recovered_committer(
-            &self.inner.task_tracker,
-            Arc::clone(&self.inner.committer_env),
-            tree,
-        );
-        Ok(())
+    /// * Forwards [`Self::insert_recovered_tree`]'s return values on failure.
+    pub(in crate::state) async fn recover(
+        params: ServiceStateParams<
+            InboundQueueSenderType,
+            DbConnectorType,
+            TaskInstancePoolConnectorType,
+        >,
+        recovered_trees: Vec<
+            RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+        >,
+    ) -> Result<Self, StorageServerError> {
+        let service_state = Self::new(params);
+        for tree in recovered_trees {
+            service_state.insert_recovered_tree(tree).await?;
+        }
+        Ok(service_state)
     }
 
     /// Reads a job that is not in the cache from the database, and rejects it if it is not a root.
@@ -1096,6 +1101,31 @@ impl<
             return Err(not_a_root_job(job_id));
         }
         Ok(state)
+    }
+
+    /// Inserts the control blocks of the non-terminal jobs of `tree`, a recovered tree, into the
+    /// cache, and spawns into the service's task tracker the tree's committer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * Forwards [`JobCache::insert_many`]'s return values on failure.
+    async fn insert_recovered_tree(
+        &self,
+        tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+    ) -> Result<(), StorageServerError> {
+        self.inner
+            .job_cache
+            .insert_many(tree.jcbs().to_vec())
+            .await
+            .map_err(CacheError::from)?;
+        spawn_recovered_committer(
+            &self.inner.task_tracker,
+            Arc::clone(&self.inner.committer_env),
+            tree,
+        );
+        Ok(())
     }
 
     /// Validates that the given `session_id` matches the session ID captured at service creation
