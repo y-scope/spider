@@ -48,8 +48,8 @@ impl TestEnv {
     }
 
     /// Asserts that `result`, the result of an RPC whose committer `crash` crashed, is
-    /// [`InternalError::TreePoisoned`], that `crash` fired once, and that the service has shut
-    /// down fatally.
+    /// [`InternalError::TreePoisoned`], that `crash` fired once, and that the service has shut down
+    /// fatally.
     ///
     /// # Panics
     ///
