@@ -456,6 +456,15 @@ async fn a_grandchild_carries_its_parent_and_root_and_a_childs_children_are_coun
             child_insertions: Vec::new(),
         })
         .await?;
+    let blocking_updates = |job_ids: &[JobId]| {
+        updates(job_ids, JobState::Running, JobState::BlockingOnChildren)
+            .into_iter()
+            .map(|update| JobStateUpdate {
+                outputs: Some(vec![vec![7]]),
+                ..update
+            })
+            .collect()
+    };
     let job_submission = submission_with_input(&[1]);
     let child_insertion = |parent_id| ChildJobInsertion {
         parent_id,
@@ -465,13 +474,13 @@ async fn a_grandchild_carries_its_parent_and_root_and_a_childs_children_are_coun
     };
     let child_ids = storage
         .apply_tree_transition(TreeTransition {
-            updates: updates(&[root_id], JobState::Running, JobState::BlockingOnChildren),
+            updates: blocking_updates(&[root_id]),
             child_insertions: vec![child_insertion(root_id); 2],
         })
         .await?;
     let grandchild_ids = storage
         .apply_tree_transition(TreeTransition {
-            updates: updates(&child_ids, JobState::Running, JobState::BlockingOnChildren),
+            updates: blocking_updates(&child_ids),
             child_insertions: [child_ids[0], child_ids[0], child_ids[0], child_ids[1]]
                 .into_iter()
                 .map(child_insertion)
