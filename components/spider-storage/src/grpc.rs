@@ -672,15 +672,14 @@ impl<
 
     /// Reports the success of a task instance.
     ///
-    /// A regular task's report may be rejected:
+    /// A regular task's report may include outputs and child jobs. The service rejects the report
+    /// if its outputs or child jobs exceed an applicable limit (see [`crate::limits`]), a child job
+    /// is invalid, or the output count doesn't match the task's. A rejected report fails its task
+    /// instance (see [`ServiceState::succeed_task_instance`]). If the service records that failure,
+    /// the RPC succeeds without telling the caller that the report was rejected.
     ///
-    /// * Child job submission isn't enabled for this RPC, so a report with children is rejected
-    ///   with an invalid-argument error.
-    /// * A report without children is rejected by the service if its outputs are over the limit or
-    ///   if its number of outputs doesn't match its task's.
-    /// * A report that the service rejects fails its task instance (see
-    ///   [`ServiceState::succeed_task_instance`]).
-    /// * The RPC still succeeds then, without telling the caller that the report was rejected.
+    /// Commit and cleanup reports that include outputs or child jobs return
+    /// [`tonic::Code::InvalidArgument`].
     async fn report_task_success(
         &self,
         request: Request<storage::ReportTaskSuccessRequest>,
