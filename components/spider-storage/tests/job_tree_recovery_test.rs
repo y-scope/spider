@@ -36,89 +36,92 @@ const WITH_CLEANUP: JobShape = JobShape {
     ..JobShape::ONE_TASK
 };
 
-/// # Returns
-///
-/// A hook of `env` that panics the first committer that hits `point` on a hit that `filter`
-/// matches, which shuts the service down fatally.
-#[must_use]
-fn crash_committer(env: &TestEnv, point: HookPoint, filter: HookFilter) -> ArmedHook {
-    env.hooks
-        .arm(point, filter, HookAction::Panic, HookCount::Once)
-}
+impl TestEnv {
+    /// # Returns
+    ///
+    /// A hook that panics the first committer that hits `point` on a hit that `filter` matches,
+    /// which shuts the service down fatally.
+    #[must_use]
+    fn crash_committer(&self, point: HookPoint, filter: HookFilter) -> ArmedHook {
+        self.hooks
+            .arm(point, filter, HookAction::Panic, HookCount::Once)
+    }
 
-/// Asserts that `result`, the result of an RPC whose committer `crash` crashed, is
-/// [`InternalError::TreePoisoned`], that `crash` fired once, and that the service has shut down
-/// fatally.
-///
-/// # Panics
-///
-/// Panics if the assertion fails.
-fn assert_crashed(env: &TestEnv, crash: &ArmedHook, result: &JobResult, what: &str) {
-    assert!(
-        matches!(
-            result,
-            Err(StorageServerError::Cache(CacheError::Internal(
-                InternalError::TreePoisoned
-            )))
-        ),
-        "{what}: the RPC should fail with a poisoned tree, got {result:?}"
-    );
-    assert_eq!(crash.hits(), 1, "{what}: the crash");
-    assert!(
-        env.is_fatal(),
-        "{what}: the service should shut down fatally"
-    );
-}
+    /// Asserts that `result`, the result of an RPC whose committer `crash` crashed, is
+    /// [`InternalError::TreePoisoned`], that `crash` fired once, and that the service has shut
+    /// down fatally.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the assertion fails.
+    fn assert_crashed(&self, crash: &ArmedHook, result: &JobResult, what: &str) {
+        assert!(
+            matches!(
+                result,
+                Err(StorageServerError::Cache(CacheError::Internal(
+                    InternalError::TreePoisoned
+                )))
+            ),
+            "{what}: the RPC should fail with a poisoned tree, got {result:?}"
+        );
+        assert_eq!(crash.hits(), 1, "{what}: the crash");
+        assert!(
+            self.is_fatal(),
+            "{what}: the service should shut down fatally"
+        );
+    }
 
-/// Runs a new instance of task 0 of `parent_id` to success with one child per shape of `shapes`.
-///
-/// # Type Parameters
-///
-/// * `NUM_CHILDREN` - The number of children.
-///
-/// # Returns
-///
-/// The IDs of the registered children, by ascending ID.
-///
-/// # Panics
-///
-/// Panics if the number of registered children is not `NUM_CHILDREN`.
-async fn register_children<const NUM_CHILDREN: usize>(
-    env: &TestEnv,
-    parent_id: JobId,
-    shapes: &[JobShape; NUM_CHILDREN],
-) -> [JobId; NUM_CHILDREN] {
-    let child_ids = env
-        .register_children(parent_id, &value(0xa0, 0), shapes)
-        .await;
-    <[JobId; NUM_CHILDREN]>::try_from(child_ids).expect("each shape should register one child")
-}
+    /// Runs a new instance of task 0 of `parent_id` to success with one child per shape of
+    /// `shapes`.
+    ///
+    /// # Type Parameters
+    ///
+    /// * `NUM_CHILDREN` - The number of children.
+    ///
+    /// # Returns
+    ///
+    /// The IDs of the registered children, by ascending ID.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the number of registered children is not `NUM_CHILDREN`.
+    async fn register_child_array<const NUM_CHILDREN: usize>(
+        &self,
+        parent_id: JobId,
+        shapes: &[JobShape; NUM_CHILDREN],
+    ) -> [JobId; NUM_CHILDREN] {
+        let child_ids = self
+            .register_children(parent_id, &value(0xa0, 0), shapes)
+            .await;
+        <[JobId; NUM_CHILDREN]>::try_from(child_ids).expect("each shape should register one child")
+    }
 
-/// Asserts that the root-only RPCs reject `child_id` as a job that is not a root.
-///
-/// # Panics
-///
-/// Panics if an RPC answers otherwise.
-async fn assert_rejected_as_a_child(env: &TestEnv, child_id: JobId) {
-    let is_rejected = |result: Result<(), StorageServerError>| {
-        matches!(
-            result,
-            Err(StorageServerError::BadRequest(message))
-                if message == format!("job {child_id} is not a root job")
-        )
-    };
-    assert!(
-        is_rejected(env.service.start_job(child_id).await),
-        "the start of the child {child_id}"
-    );
-    assert!(
-        is_rejected(env.service.cancel_job(child_id).await.map(|_| ())),
-        "the cancel of the child {child_id}"
-    );
-    assert!(
-        is_rejected(env.service.get_job_outputs(child_id).await.map(|_| ())),
-        "the outputs of the child {child_id}"
-    );
+    /// Asserts that the root-only RPCs reject `child_id` as a job that is not a root.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an RPC answers otherwise.
+    async fn assert_rejected_as_a_child(&self, child_id: JobId) {
+        let assert_rejected = |result: Result<(), StorageServerError>, what: &str| {
+            assert!(
+                matches!(
+                    &result,
+                    Err(StorageServerError::BadRequest(message))
+                        if *message == format!("job {child_id} is not a root job")
+                ),
+                "{what} of the child {child_id}: got {result:?}"
+            );
+        };
+        assert_rejected(self.service.start_job(child_id).await, "the start");
+        assert_rejected(
+            self.service.cancel_job(child_id).await.map(|_| ()),
+            "the cancel",
+        );
+        assert_rejected(
+            self.service.get_job_outputs(child_id).await.map(|_| ()),
+            "the outputs",
+        );
+    }
 }
 
 #[tokio::test]
@@ -129,8 +132,7 @@ async fn a_crash_after_a_registration_commits_recovers_the_blocked_parent_and_it
     let root_id = env.start_root(&WITH_COMMIT).await;
     let root_value = value(0x10, 0);
     let task_instance_id = env.create_instance(root_id, TaskId::Index(0)).await;
-    let crash = crash_committer(
-        &env,
+    let crash = env.crash_committer(
         HookPoint::CommitterRoundAfterDbWrite,
         HookFilter::job(root_id),
     );
@@ -143,7 +145,7 @@ async fn a_crash_after_a_registration_commits_recovers_the_blocked_parent_and_it
             vec![JobShape::ONE_TASK.child(); 3],
         )
         .await;
-    assert_crashed(&env, &crash, &report, "the registration");
+    env.assert_crashed(&crash, &report, "the registration");
     let child_ids = env.children_of(root_id).await;
     assert_eq!(child_ids.len(), 3);
 
@@ -157,7 +159,7 @@ async fn a_crash_after_a_registration_commits_recovers_the_blocked_parent_and_it
     env.assert_states(&expected_states, "after the restart")
         .await;
     for child_id in &child_ids {
-        assert_rejected_as_a_child(&env, *child_id).await;
+        env.assert_rejected_as_a_child(*child_id).await;
     }
     let ready_tasks: Vec<(JobId, TaskId)> = child_ids
         .iter()
@@ -195,11 +197,7 @@ async fn a_crash_before_a_registration_commits_reruns_the_parent() -> anyhow::Re
     let env = TestEnv::start().await;
     let root_id = env.start_root(&JobShape::ONE_TASK).await;
     let task_instance_id = env.create_instance(root_id, TaskId::Index(0)).await;
-    let crash = crash_committer(
-        &env,
-        HookPoint::CommitterBeforeReceive,
-        HookFilter::job(root_id),
-    );
+    let crash = env.crash_committer(HookPoint::CommitterBeforeReceive, HookFilter::job(root_id));
     let report = env
         .task_success(
             root_id,
@@ -209,7 +207,7 @@ async fn a_crash_before_a_registration_commits_reruns_the_parent() -> anyhow::Re
             vec![JobShape::ONE_TASK.child(); 3],
         )
         .await;
-    assert_crashed(&env, &crash, &report, "the registration");
+    env.assert_crashed(&crash, &report, "the registration");
 
     let env = env.restart().await;
     assert_eq!(env.children_of(root_id).await, Vec::new());
@@ -218,7 +216,9 @@ async fn a_crash_before_a_registration_commits_reruns_the_parent() -> anyhow::Re
         .await;
     env.assert_lanes_empty().await;
 
-    let child_ids = register_children(&env, root_id, &[JobShape::ONE_TASK; 3]).await;
+    let child_ids = env
+        .register_child_array(root_id, &[JobShape::ONE_TASK; 3])
+        .await;
     for (index, child_id) in child_ids.iter().enumerate() {
         assert_eq!(
             env.run_task(*child_id, 0, &value(0x20, index)).await,
@@ -242,18 +242,21 @@ async fn a_crash_in_the_middle_of_a_success_cascade_recovers_what_it_committed()
 -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let root_id = env.start_root(&WITH_COMMIT).await;
-    let [parent_id] = register_children(&env, root_id, &[JobShape::ONE_TASK]).await;
-    let [leaf_id] = register_children(&env, parent_id, &[JobShape::ONE_TASK]).await;
+    let [parent_id] = env
+        .register_child_array(root_id, &[JobShape::ONE_TASK])
+        .await;
+    let [leaf_id] = env
+        .register_child_array(parent_id, &[JobShape::ONE_TASK])
+        .await;
     let task_instance_id = env.create_instance(leaf_id, TaskId::Index(0)).await;
-    let crash = crash_committer(
-        &env,
+    let crash = env.crash_committer(
         HookPoint::CommitterRoundAfterDbWrite,
         HookFilter::job(leaf_id),
     );
     let report = env
         .task_success(leaf_id, 0, task_instance_id, &value(0x30, 0), Vec::new())
         .await;
-    assert_crashed(&env, &crash, &report, "the leaf's success");
+    env.assert_crashed(&crash, &report, "the leaf's success");
 
     let env = env.restart().await;
     env.assert_states(
@@ -281,30 +284,29 @@ async fn a_crash_in_the_middle_of_a_success_cascade_recovers_what_it_committed()
 async fn a_crash_after_a_cancel_commits_recovers_only_the_cleanups() -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let root_id = env.start_root(&WITH_CLEANUP).await;
-    let [parent_id, commit_ready_id] = register_children(
-        &env,
-        root_id,
-        &[
-            WITH_CLEANUP,
-            JobShape {
-                with_commit: true,
-                ..WITH_CLEANUP
-            },
-        ],
-    )
-    .await;
-    let [leaf_id] = register_children(&env, parent_id, &[WITH_CLEANUP]).await;
+    let [parent_id, commit_ready_id] = env
+        .register_child_array(
+            root_id,
+            &[
+                WITH_CLEANUP,
+                JobShape {
+                    with_commit: true,
+                    ..WITH_CLEANUP
+                },
+            ],
+        )
+        .await;
+    let [leaf_id] = env.register_child_array(parent_id, &[WITH_CLEANUP]).await;
     assert_eq!(
         env.run_task(commit_ready_id, 0, &value(0x40, 0)).await,
         JobState::CommitReady
     );
-    let crash = crash_committer(
-        &env,
+    let crash = env.crash_committer(
         HookPoint::CommitterRoundAfterDbWrite,
         HookFilter::job(root_id),
     );
     let cancel = env.cancel(root_id).await;
-    assert_crashed(&env, &crash, &cancel, "the cancel");
+    env.assert_crashed(&crash, &cancel, "the cancel");
 
     let env = env.restart().await;
     let job_ids = [root_id, parent_id, commit_ready_id, leaf_id];
@@ -335,7 +337,7 @@ async fn a_crash_after_a_cancel_commits_recovers_only_the_cleanups() -> anyhow::
 async fn a_restart_recovers_the_cleanups_of_a_cancelled_root() -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let root_id = env.start_root(&WITH_CLEANUP).await;
-    let child_ids = register_children(&env, root_id, &[WITH_CLEANUP; 2]).await;
+    let child_ids = env.register_child_array(root_id, &[WITH_CLEANUP; 2]).await;
     assert_job_result(
         &env.cancel(root_id).await,
         JobState::CleanupReady,
@@ -383,14 +385,18 @@ async fn a_recovered_job_keeps_its_depth() -> anyhow::Result<()> {
     let root_id = env.start_root(&JobShape::ONE_TASK).await;
     let mut job_id = root_id;
     for _ in 1..MAX_DEPTH {
-        [job_id] = register_children(&env, job_id, &[JobShape::ONE_TASK]).await;
+        [job_id] = env
+            .register_child_array(job_id, &[JobShape::ONE_TASK])
+            .await;
     }
 
     let env = env.restart().await;
     env.drain_lane(Lane::Task, &[(job_id, TaskId::Index(0))])
         .await;
     env.assert_lanes_empty().await;
-    let [deepest_id] = register_children(&env, job_id, &[JobShape::ONE_TASK]).await;
+    let [deepest_id] = env
+        .register_child_array(job_id, &[JobShape::ONE_TASK])
+        .await;
     let task_instance_id = env.create_instance(deepest_id, TaskId::Index(0)).await;
     assert_eq!(
         env.task_success(
@@ -422,7 +428,7 @@ async fn a_recovered_job_keeps_its_depth() -> anyhow::Result<()> {
 async fn root_rpcs_after_a_restart_reach_the_recovered_root() -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let root_id = env.start_root(&WITH_CLEANUP).await;
-    let child_ids = register_children(&env, root_id, &[WITH_CLEANUP; 2]).await;
+    let child_ids = env.register_child_array(root_id, &[WITH_CLEANUP; 2]).await;
 
     let env = env.restart().await;
     assert_stale(
