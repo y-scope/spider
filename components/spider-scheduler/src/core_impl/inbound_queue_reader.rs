@@ -123,9 +123,9 @@ impl<StorageClientType: SchedulerStorageClient + 'static, FormatterType: Inbound
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`InboundPollHandles::try_collect_result`]'s return values on failure.
+    /// * [`InboundPollHandles::try_collect_result`]'s errors.
     pub(super) async fn try_collect_result(
         &mut self,
         curr_session_id: SessionId,
@@ -149,7 +149,7 @@ impl<StorageClientType: SchedulerStorageClient + 'static, FormatterType: Inbound
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::Internal`] if a poll is already in flight.
     pub(super) fn start(
@@ -254,12 +254,19 @@ impl<FormatterType: InboundPollResultFormatter> InboundPollHandles<FormatterType
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::Internal`] if any lane's polling task fails to join.
-    /// * Forwards [`SchedulerStorageClient::poll_ready`]'s return values on failure.
-    /// * Forwards [`SchedulerStorageClient::poll_commit_ready`]'s return values on failure.
-    /// * Forwards [`SchedulerStorageClient::poll_cleanup_ready`]'s return values on failure.
+    ///
+    /// ## Forwarded from values
+    ///
+    /// * The errors of the lanes' polling tasks, which [`AsyncInboundQueueReader::start`] spawns,
+    ///   as [`SchedulerError::Storage`]:
+    ///   * [`SchedulerStorageClient::poll_ready`]'s errors, from the ready lane's task.
+    ///   * [`SchedulerStorageClient::poll_commit_ready`]'s errors, from the commit-ready lane's
+    ///     task.
+    ///   * [`SchedulerStorageClient::poll_cleanup_ready`]'s errors, from the cleanup-ready lane's
+    ///     task.
     async fn try_collect_result(
         &mut self,
         curr_session_id: SessionId,
@@ -271,12 +278,18 @@ impl<FormatterType: InboundPollResultFormatter> InboundPollHandles<FormatterType
             return Ok(InboundPollState::Pending);
         }
 
+        // yscope-linter: allow(errors-doc-opaque): the ready lane's task result carries
+        // `poll_ready`'s errors, which become `SchedulerError::Storage` through `#[from]`
         let (ready_session_id, ready_result) = (&mut self.ready_handle)
             .await
             .map_err(|e| SchedulerError::Internal(e.to_string()))??;
+        // yscope-linter: allow(errors-doc-opaque): the commit-ready lane's task result carries
+        // `poll_commit_ready`'s errors, which become `SchedulerError::Storage` through `#[from]`
         let (commit_session_id, commit_ready_result) = (&mut self.commit_ready_handle)
             .await
             .map_err(|e| SchedulerError::Internal(e.to_string()))??;
+        // yscope-linter: allow(errors-doc-opaque): the cleanup-ready lane's task result carries
+        // `poll_cleanup_ready`'s errors, which become `SchedulerError::Storage` through `#[from]`
         let (cleanup_session_id, cleanup_ready_result) =
             (&mut self.cleanup_ready_handle)
                 .await
@@ -622,11 +635,14 @@ pub(super) mod test_harness {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`anyhow::Error`] if the poll does not complete within [`COLLECT_DEADLINE`], or if no poll
     ///   is in flight.
-    /// * Forwards [`AsyncInboundQueueReader::try_collect_result`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`AsyncInboundQueueReader::try_collect_result`]'s errors.
     pub async fn collect_when_ready<
         StorageClientType: SchedulerStorageClient + 'static,
         FormatterType: InboundPollResultFormatter,

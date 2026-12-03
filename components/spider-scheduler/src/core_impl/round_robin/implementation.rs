@@ -269,11 +269,11 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::consume_inbound_poll_result`]'s return values on failure.
-    /// * Forwards [`Self::reschedule`]'s return values on failure.
-    /// * Forwards [`Self::make_schedule_decisions`]'s return values on failure.
+    /// * [`Self::consume_inbound_poll_result`]'s errors.
+    /// * [`Self::reschedule`]'s errors.
+    /// * [`Self::make_schedule_decisions`]'s errors.
     pub(super) async fn tick(&mut self) -> Result<(), SchedulerError> {
         tracing::info!("Starting scheduling tick.");
         self.consume_inbound_poll_result().await?;
@@ -300,9 +300,9 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from values
     ///
-    /// * Forwards [`Self::tick`]'s return values on failure.
+    /// * [`Self::tick`]'s errors, received as the result of the tick's `select!` arm.
     async fn run(mut self) -> Result<(), SchedulerError> {
         tracing::info!(
             config = ? self.config,
@@ -313,6 +313,8 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
         loop {
             let now = tokio::time::Instant::now();
             let cancellation_token = self.cancellation_token.clone();
+            // yscope-linter: allow(errors-doc-opaque): the tick arm's `result` is the result of
+            // `Self::tick`, whose errors are documented
             select! {
                 () = cancellation_token.cancelled() => {
                     tracing::info!("Round-robin scheduler cancelled. Shutting down.");
@@ -355,7 +357,7 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::Internal`] if the given job is not currently active.
     fn retire_active_job(&mut self, job_id: JobId) -> Result<(), SchedulerError> {
@@ -458,13 +460,16 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::InvalidSessionId`] if the polled session is older than the current
     ///   session.
-    /// * Forwards [`DispatchQueueWriter::bump_session_id`]'s return values on failure.
-    /// * Forwards [`Self::enqueue_commit_ready_entries`]'s return values on failure.
-    /// * Forwards [`Self::enqueue_cleanup_ready_entries`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`DispatchQueueWriter::bump_session_id`]'s errors.
+    /// * [`Self::enqueue_commit_ready_entries`]'s errors.
+    /// * [`Self::enqueue_cleanup_ready_entries`]'s errors.
     async fn ingest_inbound_entries(
         &mut self,
         curr_session_id: SessionId,
@@ -511,12 +516,13 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`SchedulerError::Internal`] if the re-schedule queue reader fails to receive a buffered
+    /// * [`Self::enqueue_commit_ready_entries`]'s errors.
+    /// * [`Self::enqueue_cleanup_ready_entries`]'s errors.
+    /// * [`tokio::sync::mpsc::UnboundedReceiver::try_recv`]'s errors, as
+    ///   [`SchedulerError::Internal`], if the re-schedule queue reader fails to receive a buffered
     ///   assignment.
-    /// * Forwards [`Self::enqueue_commit_ready_entries`]'s return values on failure.
-    /// * Forwards [`Self::enqueue_cleanup_ready_entries`]'s return values on failure.
     fn reschedule(&mut self) -> Result<(), SchedulerError> {
         if self.reschedule_queue_reader.is_empty() {
             return Ok(());
@@ -578,9 +584,9 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::retire_active_job`]'s return values on failure.
+    /// * [`Self::retire_active_job`]'s errors.
     fn enqueue_commit_ready_entries(
         &mut self,
         commit_ready_entries: Vec<InboundEntry>,
@@ -622,9 +628,9 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::retire_active_job`]'s return values on failure.
+    /// * [`Self::retire_active_job`]'s errors.
     fn enqueue_cleanup_ready_entries(
         &mut self,
         cleanup_ready_entries: Vec<InboundEntry>,
@@ -732,11 +738,11 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`AsyncInboundQueueReader::try_collect_result`]'s return values on failure.
-    /// * Forwards [`Self::ingest_inbound_entries`]'s return values on failure.
-    /// * Forwards [`Self::start_inbound_poll`]'s return values on failure.
+    /// * [`AsyncInboundQueueReader::try_collect_result`]'s errors.
+    /// * [`Self::ingest_inbound_entries`]'s errors.
+    /// * [`Self::start_inbound_poll`]'s errors.
     async fn consume_inbound_poll_result(&mut self) -> Result<(), SchedulerError> {
         let curr_session_id = self.storage_session_id;
         let inbound_poll_state = self
@@ -775,12 +781,15 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::Internal`] if the round-robin queue is inconsistent with the scheduler's
     ///   job bookkeeping.
-    /// * Forwards [`DispatchQueueWriter::enqueue`]'s return values on failure.
-    /// * Forwards [`Self::retire_active_job`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`DispatchQueueWriter::enqueue`]'s errors.
+    /// * [`Self::retire_active_job`]'s errors.
     async fn make_schedule_decisions(&mut self) -> Result<(), SchedulerError> {
         let dispatch_slots = self
             .config
@@ -882,9 +891,9 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`AsyncInboundQueueReader::start`]'s return values on failure.
+    /// * [`AsyncInboundQueueReader::start`]'s errors.
     fn start_inbound_poll(&mut self) -> Result<(), SchedulerError> {
         // The reschedule path can load the ready buffers beyond their configured capacity, so
         // `saturating_sub` floors the remaining poll budget at zero instead of underflowing.

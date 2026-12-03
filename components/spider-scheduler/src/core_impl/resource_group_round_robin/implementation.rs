@@ -120,9 +120,9 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from values
     ///
-    /// * Forwards [`Self::tick`]'s return values on failure.
+    /// * [`Self::tick`]'s errors, received as the result of the tick's `select!` arm.
     pub(super) async fn run(mut self) -> Result<(), SchedulerError> {
         tracing::info!(
             config = ? self.config,
@@ -133,6 +133,8 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
         loop {
             let now = tokio::time::Instant::now();
             let cancellation_token = self.cancellation_token.clone();
+            // yscope-linter: allow(errors-doc-opaque): the tick arm's `result` is the result of
+            // `Self::tick`, whose errors are documented
             select! {
                 () = cancellation_token.cancelled() => {
                     tracing::info!(
@@ -163,14 +165,13 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`RgInboundQueueReader::try_collect_result`]'s return values on failure.
-    /// * Forwards [`Self::apply_session_bump`]'s return values on failure.
-    /// * Forwards [`Self::start_inbound_poll`]'s return values on failure.
-    /// * Forwards [`Self::publish_task_assignments_into_dispatch_queues`]'s return values on
-    ///   failure.
-    /// * Forwards [`Self::retire_jobs`]'s return values on failure.
+    /// * [`RgInboundQueueReader::try_collect_result`]'s errors.
+    /// * [`Self::apply_session_bump`]'s errors.
+    /// * [`Self::start_inbound_poll`]'s errors.
+    /// * [`Self::publish_task_assignments_into_dispatch_queues`]'s errors.
+    /// * [`Self::retire_jobs`]'s errors.
     pub(super) async fn tick(&mut self) -> Result<(), SchedulerError> {
         match self
             .inbound_queue_reader
@@ -212,7 +213,7 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::InvalidSessionId`] if `new_session_id` is no newer than the tracked
     ///   session. Storage only ever moves its session forward, so a session that does not advance
@@ -412,7 +413,7 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::DispatchQueueClosed`] if a group's dispatch queue or the broadcast queue
     ///   is closed, in which case the assignments the core makes can no longer reach an execution
@@ -553,7 +554,7 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::Internal`] if a retired job still buffers a ready task.
     fn retire_jobs(&mut self, jobs_to_retire: Vec<JobKey>) -> Result<(), SchedulerError> {
@@ -591,9 +592,9 @@ impl<SchedulerStorageClientType: SchedulerStorageClient + 'static>
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`RgInboundQueueReader::start`]'s return values on failure.
+    /// * [`RgInboundQueueReader::start`]'s errors.
     fn start_inbound_poll(&mut self) -> Result<(), SchedulerError> {
         let max_ready_entries = self
             .config

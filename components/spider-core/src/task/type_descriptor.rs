@@ -106,9 +106,10 @@ impl ValueTypeDescriptor {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`Error::InvalidStructName`] if the provided struct name is empty.
+    /// * [`NonEmptyString::new`]'s errors, as [`Error::InvalidStructName`], if the provided struct
+    ///   name is empty.
     pub fn struct_from_name(name: impl Into<String>) -> Result<Self, Error> {
         Ok(Self::Struct(NonEmptyString::new(name.into()).map_err(
             |_| Error::InvalidStructName(EMPTY_STRUCT_NAME_ERROR.to_owned()),
@@ -145,9 +146,9 @@ impl DataTypeDescriptor {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`serde_json::to_string`]'s return values on failure.
+    /// * [`serde_json::to_string`]'s errors, as [`Error::SerdeJsonError`].
     pub fn to_json(&self) -> Result<String, Error> {
         serde_json::to_string(self).map_err(Into::into)
     }
@@ -160,9 +161,9 @@ impl DataTypeDescriptor {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`serde_json::from_str`]'s return values on failure.
+    /// * [`serde_json::from_str`]'s errors, as [`Error::SerdeJsonError`].
     pub fn from_json(json: &str) -> Result<Self, Error> {
         serde_json::from_str(json).map_err(Into::into)
     }
@@ -175,10 +176,10 @@ impl DataTypeDescriptor {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`rmp_serde::to_vec`]'s return values on failure.
-    /// * Forwards [`rmp_serde::to_vec_named`]'s return values on failure.
+    /// * [`rmp_serde::to_vec`]'s errors, as [`Error::RmpSerdeEncodeError`].
+    /// * [`rmp_serde::to_vec_named`]'s errors, as [`Error::RmpSerdeEncodeError`].
     pub fn to_msgpack(&self, with_named_fields: bool) -> Result<Vec<u8>, Error> {
         if with_named_fields {
             return rmp_serde::to_vec_named(self).map_err(Into::into);
@@ -194,9 +195,9 @@ impl DataTypeDescriptor {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`rmp_serde::from_slice`]'s return values on failure.
+    /// * [`rmp_serde::from_slice`]'s errors, as [`Error::RmpSerdeDecodeError`].
     pub fn from_msgpack(bytes: &[u8]) -> Result<Self, Error> {
         rmp_serde::from_slice(bytes).map_err(Into::into)
     }

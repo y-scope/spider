@@ -112,16 +112,16 @@ fn make_request(task_func: &str, inputs: Vec<TaskInput>) -> ExecuteRequest {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`std::fs::create_dir`]'s return values on failure.
-/// * Forwards [`std::os::unix::fs::symlink`]'s return values on failure.
-/// * Forwards [`std::fs::write`]'s return values on failure.
-/// * Forwards [`std::fs::set_permissions`]'s return values on failure.
-/// * Forwards [`ProcessPool::new`]'s return values on failure.
-/// * Forwards [`ProcessPool::execute`]'s return values on failure.
-/// * Forwards [`std::fs::read_to_string`]'s return values on failure.
-/// * Forwards [`std::fs::remove_dir_all`]'s return values on failure.
+/// * [`std::fs::create_dir`]'s errors.
+/// * [`std::os::unix::fs::symlink`]'s errors.
+/// * [`std::fs::write`]'s errors.
+/// * [`std::fs::set_permissions`]'s errors.
+/// * [`ProcessPool::new`]'s errors.
+/// * [`ProcessPool::execute`]'s errors.
+/// * [`std::fs::read_to_string`]'s errors.
+/// * [`std::fs::remove_dir_all`]'s errors.
 #[cfg(unix)]
 async fn assert_invalid_response_respawns(frame: &str) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;

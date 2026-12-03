@@ -62,7 +62,9 @@ pub trait InboundQueueSender: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an [`InternalError`] on failure.
+    /// ## Returned directly
+    ///
+    /// * [`InternalError`] if enqueuing fails.
     async fn send_task_ready(
         &self,
         resource_group_id: ResourceGroupId,
@@ -79,7 +81,9 @@ pub trait InboundQueueSender: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an [`InternalError`] on failure.
+    /// ## Returned directly
+    ///
+    /// * [`InternalError`] if enqueuing fails.
     async fn send_commit_ready(
         &self,
         resource_group_id: ResourceGroupId,
@@ -96,7 +100,9 @@ pub trait InboundQueueSender: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an [`InternalError`] on failure.
+    /// ## Returned directly
+    ///
+    /// * [`InternalError`] if enqueuing fails.
     async fn send_cleanup_ready(
         &self,
         resource_group_id: ResourceGroupId,
@@ -185,9 +191,9 @@ impl InboundQueueReceiverHandle {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`recv_batch`]'s return values on failure.
+    /// * [`recv_batch`]'s errors.
     pub async fn recv_tasks(
         &self,
         max_items: usize,
@@ -205,9 +211,9 @@ impl InboundQueueReceiverHandle {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`recv_batch`]'s return values on failure.
+    /// * [`recv_batch`]'s errors.
     pub async fn recv_commits(
         &self,
         max_items: usize,
@@ -225,9 +231,9 @@ impl InboundQueueReceiverHandle {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`recv_batch`]'s return values on failure.
+    /// * [`recv_batch`]'s errors.
     pub async fn recv_cleanups(
         &self,
         max_items: usize,
@@ -282,7 +288,7 @@ pub fn create_inbound_queue() -> (InboundQueueSenderHandle, InboundQueueReceiver
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`InternalError::InboundQueueChannelClosed`] if the channel is closed. In a healthy storage
 ///   service, the channel should only be closed when the service is shutting down.

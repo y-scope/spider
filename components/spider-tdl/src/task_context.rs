@@ -53,10 +53,13 @@ impl TaskContext {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`TdlError::InvalidTaskContext`] if this is a commit or cleanup task.
-    /// * Forwards [`ChildJobSubmissionSender::send`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`ChildJobSubmissionSender::send`]'s errors.
     pub fn create_child_job_submission(
         &self,
         task_graph: &TaskGraph,
@@ -79,9 +82,10 @@ impl TaskContext {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`TdlError::DeserializationError`] if the task-graph outputs cannot be deserialized.
+    /// * [`SerializedTaskOutputs::deserialize_from_raw`]'s errors, as
+    ///   [`TdlError::DeserializationError`].
     pub fn get_task_graph_outputs(&self) -> Result<Option<Vec<TaskOutput>>, TdlError> {
         match self.raw.serialized_task_graph_outputs() {
             Some(bytes) => {
@@ -180,12 +184,17 @@ impl ChildJobSubmissionSender {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`TdlError::SerializationError`] if the graph or inputs cannot be serialized.
     /// * [`TdlError::InvalidTaskContext`] if the receiver has closed.
     /// * [`TdlError::ChildJobSubmissionLimitExceeded`] if the submission would exceed the child
     ///   count or compressed size limit.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`TaskGraph::to_zstd_compressed_json`]'s errors, as [`TdlError::SerializationError`].
+    /// * [`TaskGraphInput::to_zstd_compressed_bytes`]'s errors, as
+    ///   [`TdlError::SerializationError`].
     ///
     /// # Panics
     ///

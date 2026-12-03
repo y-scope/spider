@@ -33,9 +33,9 @@ impl NeuralNetwork {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`wiring::validate`]'s return values on failure.
+    /// * [`wiring::validate`]'s errors.
     pub fn new(layer_specs: Vec<(usize, Neuron)>, seed: u64) -> anyhow::Result<Self> {
         let sizes: Vec<usize> = layer_specs.iter().map(|(size, _)| *size).collect();
         wiring::validate(&sizes)?;
@@ -69,10 +69,10 @@ impl NeuralNetwork {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskGraph::new`]'s return values on failure.
-    /// * Forwards [`TaskGraph::insert_task`]'s return values on failure.
+    /// * [`TaskGraph::new`]'s errors.
+    /// * [`TaskGraph::insert_task`]'s errors.
     pub fn to_task_graph(&self) -> anyhow::Result<TaskGraph> {
         let float64 = DataTypeDescriptor::Value(ValueTypeDescriptor::float64());
         let mut graph = TaskGraph::new(None, None)?;
@@ -129,7 +129,7 @@ impl NeuralNetwork {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`anyhow::Error`] if `inputs` length is not [`Self::num_graph_inputs`].
     pub fn simulate(&self, inputs: &[f64]) -> anyhow::Result<Vec<f64>> {

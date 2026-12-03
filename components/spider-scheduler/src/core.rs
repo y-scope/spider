@@ -75,7 +75,9 @@ pub trait SchedulerCore: Send {
     ///
     /// # Errors
     ///
-    /// Returns a [`SchedulerError`] instance indicating an irrecoverable error.
+    /// ## Returned directly
+    ///
+    /// * [`SchedulerError`] if an irrecoverable error occurs.
     async fn run(
         self: Box<Self>,
         storage_client: Self::StorageClient,

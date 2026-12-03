@@ -83,10 +83,10 @@ impl SerializedTaskOutputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`WireFrameBuilder::append_payload`]'s return values on failure.
-    /// * Forwards [`encode_zstd_bytes`]'s return values on failure.
+    /// * [`WireFrameBuilder::append_payload`]'s errors.
+    /// * [`encode_zstd_bytes`]'s errors.
     pub fn serialize(
         task_outputs: &[TaskOutput],
         option: TaskOutputsSerializeOption,
@@ -117,9 +117,9 @@ impl SerializedTaskOutputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::serialize`]'s return values on failure.
+    /// * [`Self::serialize`]'s errors.
     pub fn serialize_with_size_hint(task_outputs: &[TaskOutput]) -> Result<Self, TaskOutputsError> {
         const COMPRESSION_THRESHOLD: usize = 1_024;
         let total_size = task_outputs.iter().map(std::vec::Vec::len).sum::<usize>();
@@ -155,9 +155,9 @@ impl SerializedTaskOutputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::split_raw`]'s return values on failure.
+    /// * [`Self::split_raw`]'s errors.
     pub fn from_raw(raw_bytes: &[u8]) -> Result<Self, TaskOutputsError> {
         let (option, payload_bytes) = Self::split_raw(raw_bytes)?;
         Ok(Self {
@@ -174,10 +174,10 @@ impl SerializedTaskOutputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
-    /// * Forwards [`wire::unframe`]'s return values on failure.
+    /// * [`decode_zstd_bytes`]'s errors.
+    /// * [`wire::unframe`]'s errors.
     pub fn deserialize(self) -> Result<Vec<TaskOutput>, TaskOutputsError> {
         let wire_bytes = match self.option {
             TaskOutputsSerializeOption::Wire => self.payload,
@@ -195,11 +195,11 @@ impl SerializedTaskOutputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::split_raw`]'s return values on failure.
-    /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
-    /// * Forwards [`wire::unframe`]'s return values on failure.
+    /// * [`Self::split_raw`]'s errors.
+    /// * [`decode_zstd_bytes`]'s errors.
+    /// * [`wire::unframe`]'s errors.
     pub fn deserialize_from_raw(raw_bytes: &[u8]) -> Result<Vec<TaskOutput>, TaskOutputsError> {
         let (option, payload_bytes) = Self::split_raw(raw_bytes)?;
         let outputs = match option {
@@ -224,7 +224,7 @@ impl SerializedTaskOutputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`TaskOutputsError::Empty`] if `raw_bytes` is empty.
     /// * [`TaskOutputsError::UnknownOption`] if the leading option byte maps to no known option.
@@ -277,9 +277,9 @@ impl TaskInputsSerializer {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`WireFrameBuilder::append_payload`]'s return values on failure.
+    /// * [`WireFrameBuilder::append_payload`]'s errors.
     pub fn append(&mut self, input: TaskInput) -> Result<(), WireError> {
         let TaskInput::ValuePayload(bytes) = input;
         self.builder.append_payload(&bytes)
@@ -312,10 +312,10 @@ impl TaskInputsSerializer {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`StreamDeserializer::new`]'s return values on failure.
-    /// * Forwards [`TargetType::deserialize`]'s return values on failure.
+    /// * [`StreamDeserializer::new`]'s errors.
+    /// * [`serde::Deserialize::deserialize`]'s errors.
     pub fn deserialize<
         'deserializer_lifetime,
         TargetType: serde::Deserialize<'deserializer_lifetime>,
@@ -380,9 +380,9 @@ impl TaskOutputsSerializer {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`wire::serialize_tuple`]'s return values on failure.
+    /// * [`wire::serialize_tuple`]'s errors.
     pub fn from_tuple<TupleType: serde::Serialize>(
         value: &TupleType,
     ) -> Result<Vec<u8>, WireError> {
@@ -400,9 +400,9 @@ impl TaskOutputsSerializer {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`wire::unframe`]'s return values on failure.
+    /// * [`wire::unframe`]'s errors.
     pub fn deserialize(data: &[u8]) -> Result<Vec<TaskOutput>, WireError> {
         wire::unframe(data)
     }
@@ -419,9 +419,9 @@ impl TaskOutputsSerializer {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`WireFrameBuilder::append_serialize`]'s return values on failure.
+    /// * [`WireFrameBuilder::append_serialize`]'s errors.
     #[cfg(test)]
     fn append<ValueType: serde::Serialize + ?Sized>(
         &mut self,

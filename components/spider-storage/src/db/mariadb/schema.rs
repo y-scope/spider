@@ -20,9 +20,9 @@ pub(super) type DepthColumn = u16;
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`sqlx::query::Query::execute`]'s return values on failure.
+/// * [`sqlx::query::Query::execute`]'s errors.
 pub(super) async fn create_tables(pool: &MySqlPool) -> Result<(), DbError> {
     // MariaDB does not support transactions for DDL statements. All DDL statements are
     // automatically committed. Thus, each table creation query is executed separately, and

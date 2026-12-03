@@ -782,16 +782,19 @@ async fn job_states(pool: &MySqlPool) -> Vec<(JobId, JobState)> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`tokio::task::JoinError`] if the task running `write` or the newer connector's `connect`
 ///   panics or is cancelled.
-/// * Forwards [`sqlx::Pool::acquire`]'s return values on failure.
-/// * Forwards [`sqlx::Acquire::begin`]'s return values on failure.
-/// * Forwards [`sqlx::query::Query::execute`]'s return values on failure.
-/// * Forwards [`sqlx::Transaction::commit`]'s return values on failure.
-/// * Forwards [`tokio::time::timeout`]'s return values on failure.
-/// * Forwards `write`'s return values on failure.
+///
+/// ## Forwarded from calls
+///
+/// * [`sqlx::Pool::acquire`]'s errors.
+/// * [`sqlx::Acquire::begin`]'s errors.
+/// * [`sqlx::query::Query::execute`]'s errors.
+/// * [`sqlx::Transaction::commit`]'s errors.
+/// * [`tokio::time::timeout`]'s errors.
+/// * `write`'s errors, from the task running it.
 ///
 /// # Panics
 ///
@@ -913,9 +916,9 @@ async fn wait_for_reissued_statement(pool: &MySqlPool, statement_pattern: &str) 
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`InternalJobOrchestration::apply_tree_transition`]'s return values on failure.
+/// * [`InternalJobOrchestration::apply_tree_transition`]'s errors.
 async fn start(storage: &MariaDbStorageConnector, job_ids: &[JobId]) -> Result<(), DbError> {
     storage
         .apply_tree_transition(TreeTransition {

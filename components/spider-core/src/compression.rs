@@ -20,9 +20,9 @@ pub enum Error {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * [`Error::ZstdCompression`] if zstd compression fails.
+/// * [`zstd::stream::encode_all`]'s errors, as [`Error::ZstdCompression`].
 pub fn encode_zstd_bytes(raw: &[u8]) -> Result<Vec<u8>, Error> {
     const ZSTD_LEVEL: i32 = 0;
     zstd::stream::encode_all(raw, ZSTD_LEVEL).map_err(Error::ZstdCompression)
@@ -32,9 +32,9 @@ pub fn encode_zstd_bytes(raw: &[u8]) -> Result<Vec<u8>, Error> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * [`Error::ZstdDecompression`] if zstd decompression fails.
+/// * [`zstd::stream::decode_all`]'s errors, as [`Error::ZstdDecompression`].
 pub fn decode_zstd_bytes(compressed: &[u8]) -> Result<Vec<u8>, Error> {
     zstd::stream::decode_all(compressed).map_err(Error::ZstdDecompression)
 }
@@ -48,10 +48,14 @@ pub fn decode_zstd_bytes(compressed: &[u8]) -> Result<Vec<u8>, Error> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
-/// * [`Error::ZstdDecompression`] if zstd decompression fails.
 /// * [`Error::ZstdDecompressedTooLarge`] if the bytes decompress to more than `max_size` bytes.
+///
+/// ## Forwarded from calls
+///
+/// * [`zstd::stream::read::Decoder::new`]'s errors, as [`Error::ZstdDecompression`].
+/// * [`std::io::Read::read_to_end`]'s errors, as [`Error::ZstdDecompression`].
 ///
 /// # Panics
 ///

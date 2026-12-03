@@ -31,7 +31,7 @@ pub trait DispatchQueueHandle: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::DispatchQueueClosed`] if the dispatching queue is closed.
     /// * [`SchedulerError::Unsupported`] if the implementation cannot serve assignments for the
@@ -64,9 +64,10 @@ impl DispatchQueueWriter {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`SchedulerError::DispatchQueueClosed`] if the dispatching queue is closed.
+    /// * [`async_channel::Sender::send`]'s errors, as [`SchedulerError::DispatchQueueClosed`], if
+    ///   the dispatching queue is closed.
     pub async fn enqueue(&self, assignment: TaskAssignment) -> Result<(), SchedulerError> {
         self.inner
             .assignment_sender
@@ -79,7 +80,7 @@ impl DispatchQueueWriter {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::InvalidSessionId`] if the new session ID is not greater than the current
     ///   session ID.
@@ -278,7 +279,7 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`tokio::task::JoinError`] if the writer task panics or is cancelled.
     async fn run_pair_consistency_stress(reader_count: usize, rng_seed: u64) -> Result<()> {

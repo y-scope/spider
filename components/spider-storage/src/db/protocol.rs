@@ -50,7 +50,7 @@ impl RecoverableJobContext {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::CorruptedDbState`] if:
     ///   * `state` is not recoverable.
@@ -335,7 +335,7 @@ pub trait ExternalJobOrchestration {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::ResourceGroupNotFound`] if the `resource_group_id` does not exist.
     /// * [`DbError::Fenced`] if a newer storage session has fenced this one off.
@@ -359,7 +359,7 @@ pub trait ExternalJobOrchestration {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::JobNotFound`] if the `job_id` does not exist.
     /// * [`DbError::CorruptedDbState`] if the data in the DB is corrupted.
@@ -381,7 +381,7 @@ pub trait ExternalJobOrchestration {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::JobNotFound`] if the `job_id` does not exist.
     /// * [`DbError::CorruptedDbState`] if the data in the DB is corrupted.
@@ -403,7 +403,7 @@ pub trait ExternalJobOrchestration {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::JobNotFound`] if the `job_id` does not exist.
     /// * [`DbError::UnexpectedJobState`] if the job is not in [`JobState::Succeeded`] state.
@@ -424,7 +424,7 @@ pub trait ExternalJobOrchestration {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::JobNotFound`] if the `job_id` does not exist.
     /// * [`DbError::UnexpectedJobState`] if the job is not in [`JobState::Failed`] state.
@@ -453,7 +453,7 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::Fenced`] if a newer storage session has fenced this one off.
     /// * [`DbError::OutputsTooLarge`] if an update's serialized outputs and error message together
@@ -494,7 +494,7 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::Fenced`] if a newer storage session has fenced this one off.
     /// * [`DbError::CorruptedDbState`] if the data in the DB is corrupted.
@@ -514,7 +514,7 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::CorruptedDbState`] if a persisted job's row is corrupted:
     ///   * Its submission is invalid.
@@ -544,7 +544,7 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::CorruptedDbState`] if a job has a negative number of child rows in a state.
     /// * [`DbError::Sql`] if a DB operation fails.
@@ -569,7 +569,7 @@ pub trait ResourceGroupManagement {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::ResourceGroupAlreadyExists`] if the external resource group ID already exists.
     /// * [`DbError::CorruptedDbState`] if the data in the DB is corrupted.
@@ -593,7 +593,7 @@ pub trait ResourceGroupManagement {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::InvalidPassword`] if the existing resource group's password is incorrect.
     /// * [`DbError::Sql`] if a DB operation fails.
@@ -611,7 +611,7 @@ pub trait ResourceGroupManagement {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::ResourceGroupNotFound`] if the `resource_group_id` does not exist.
     /// * [`DbError::InvalidPassword`] if the password is incorrect.
@@ -633,7 +633,7 @@ pub trait ResourceGroupManagement {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::ResourceGroupNotFound`] if the `resource_group_id` does not exist.
     /// * [`DbError::Sql`] if a DB operation fails.
@@ -660,7 +660,7 @@ pub trait ExecutionManagerLivenessManagement: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::ExternalResourceGroupNotFound`] if the external resource group ID does not
     ///   exist.
@@ -680,7 +680,7 @@ pub trait ExecutionManagerLivenessManagement: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::IllegalExecutionManagerId`] if the execution manager ID is illegal.
     /// * [`DbError::ExecutionManagerAlreadyDead`] if the execution manager is dead.
@@ -702,7 +702,7 @@ pub trait ExecutionManagerLivenessManagement: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::IllegalExecutionManagerId`] if the execution manager ID is illegal.
     /// * [`DbError::Sql`] if a DB operation fails.
@@ -727,7 +727,7 @@ pub trait ExecutionManagerLivenessManagement: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::Sql`] if a DB operation fails.
     async fn get_dead_execution_managers(
@@ -755,7 +755,7 @@ pub trait SchedulerRegistrationManagement: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::Sql`] if a DB operation fails.
     async fn register_scheduler(&self, host: &str, port: u16) -> Result<SchedulerId, DbError>;
@@ -768,7 +768,7 @@ pub trait SchedulerRegistrationManagement: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::Sql`] if a DB operation fails.
     async fn get_schedulers(&self) -> Result<Vec<RegisteredScheduler>, DbError>;
@@ -785,7 +785,7 @@ pub trait SchedulerRegistrationManagement: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::Sql`] if a DB operation fails.
     async fn is_scheduler_registered(&self, scheduler_id: SchedulerId) -> Result<bool, DbError>;

@@ -55,9 +55,9 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::from_parts`]'s return values on failure.
+    /// * [`Self::from_parts`]'s errors.
     ///
     /// # Panics
     ///
@@ -137,7 +137,7 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskInputNotReady`] if any output has no value.
     pub async fn read_output_payloads(&self) -> Result<Vec<TaskOutput>, InternalError> {
@@ -235,12 +235,15 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskGraphCorrupted`] if:
     ///   * Any dataflow deps' index is out-of-range.
     ///   * Any task index is out-of-range.
-    /// * Forwards [`SharedTaskControlBlock::create`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`SharedTaskControlBlock::create`]'s errors.
     ///
     /// # Panics
     ///
@@ -341,9 +344,9 @@ impl PreparedChild {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskGraph::from_parts`]'s return values on failure.
+    /// * [`TaskGraph::from_parts`]'s errors.
     pub async fn create(
         validated_submission: ValidatedJobSubmission,
     ) -> Result<Self, InternalError> {
@@ -397,10 +400,10 @@ impl SharedTaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskControlBlockBase::ensure_registrable`]'s return values on failure.
-    /// * Forwards [`TaskControlBlock::fetch_inputs`]'s return values on failure.
+    /// * [`TaskControlBlockBase::ensure_registrable`]'s errors.
+    /// * [`TaskControlBlock::fetch_inputs`]'s errors.
     pub async fn register_task_instance(
         &self,
         instance_id: TaskInstanceId,
@@ -426,9 +429,9 @@ impl SharedTaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskControlBlockBase::fail_task_instance`]'s return values on failure.
+    /// * [`TaskControlBlockBase::fail_task_instance`]'s errors.
     pub async fn fail_task_instance(
         &self,
         instance_id: TaskInstanceId,
@@ -492,11 +495,14 @@ impl SharedTaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`ReportRejection::OutputsLengthMismatch`] if `num_task_outputs` doesn't match the number
-    ///   of outputs of the task.
-    /// * Forwards [`TaskControlBlockBase::admit_success`]'s return values on failure.
+    /// * [`ReportRejection::OutputsLengthMismatch`], as [`CacheError::ReportRejected`], if
+    ///   `num_task_outputs` doesn't match the number of outputs of the task.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`TaskControlBlockBase::admit_success`]'s errors.
     pub(super) async fn admit_task_instance_success(
         &self,
         instance_id: TaskInstanceId,
@@ -534,18 +540,21 @@ impl SharedTaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`ReportRejection::OutputsLengthMismatch`] if the number of task outputs doesn't match the
-    ///   number of outputs of the task.
-    /// * [`InternalError::TaskGraphCorrupted`] if:
+    /// * [`ReportRejection::OutputsLengthMismatch`], as [`CacheError::ReportRejected`], if the
+    ///   number of task outputs doesn't match the number of outputs of the task.
+    /// * [`InternalError::TaskGraphCorrupted`], as [`CacheError::Internal`], if:
     ///   * Attempting to mark a parent of a child task as completed, but the child task's
     ///     unfinished parent counter is already 0.
     ///   * Attempting to update a child task after parent completion, but the child task is already
     ///     in a terminal state.
-    /// * Forwards [`TaskControlBlockBase::succeed_task_instance`]'s return values on failure.
-    /// * Forwards [`TaskControlBlock::write_outputs`]'s return values on failure.
-    /// * Forwards [`TestHooks::hit`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`TaskControlBlockBase::succeed_task_instance`]'s errors.
+    /// * [`TaskControlBlock::write_outputs`]'s errors.
+    /// * [`TestHooks::hit`]'s errors.
     pub(super) async fn succeed_task_instance<'guard>(
         &self,
         instance_id: TaskInstanceId,
@@ -628,7 +637,7 @@ impl SharedTaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskGraphCorrupted`] if any of the following happens:
     ///   * The child TCB is not found in the TCB buffer.
@@ -753,9 +762,9 @@ impl SharedTerminationTaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskControlBlockBase::register_task_instance`]'s return values on failure.
+    /// * [`TaskControlBlockBase::register_task_instance`]'s errors.
     pub async fn register_task_instance(
         &self,
         instance_id: TaskInstanceId,
@@ -772,9 +781,9 @@ impl SharedTerminationTaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskControlBlockBase::succeed_task_instance`]'s return values on failure.
+    /// * [`TaskControlBlockBase::succeed_task_instance`]'s errors.
     pub async fn succeed_task_instance(
         &self,
         instance_id: TaskInstanceId,
@@ -795,9 +804,9 @@ impl SharedTerminationTaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskControlBlockBase::fail_task_instance`]'s return values on failure.
+    /// * [`TaskControlBlockBase::fail_task_instance`]'s errors.
     pub async fn fail_task_instance(
         &self,
         instance_id: TaskInstanceId,
@@ -982,9 +991,9 @@ impl TaskControlBlockBase {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::ensure_registrable`]'s return values on failure.
+    /// * [`Self::ensure_registrable`]'s errors.
     fn register_task_instance(&mut self, instance_id: TaskInstanceId) -> Result<(), CacheError> {
         self.ensure_registrable()?;
         self.add_task_instance(instance_id);
@@ -995,12 +1004,14 @@ impl TaskControlBlockBase {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`StaleStateError::TaskAlreadyTerminated`] if the task is already in a terminal state.
-    /// * [`InternalError::TaskNotReady`] if the task is not yet ready.
-    /// * [`StaleStateError::TaskInstanceLimitExceeded`] if the number of living task instances has
-    ///   reached the upper limit.
+    /// * [`StaleStateError::TaskAlreadyTerminated`], as [`CacheError::StaleState`], if the task is
+    ///   already in a terminal state.
+    /// * [`InternalError::TaskNotReady`], as [`CacheError::Internal`], if the task is not yet
+    ///   ready.
+    /// * [`StaleStateError::TaskInstanceLimitExceeded`], as [`CacheError::StaleState`], if the
+    ///   number of living task instances has reached the upper limit.
     fn ensure_registrable(&self) -> Result<(), CacheError> {
         if self.state.is_terminal() {
             return Err(StaleStateError::TaskAlreadyTerminated(self.state.clone()).into());
@@ -1028,12 +1039,14 @@ impl TaskControlBlockBase {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`StaleStateError::InvalidTaskInstanceId`] if the task instance ID is not found in the
-    ///   instance pool.
-    /// * [`StaleStateError::TaskAlreadyTerminated`] if the task is already in a terminal state.
-    /// * [`InternalError::TaskNotRunning`] if the task is not in the running state.
+    /// * [`StaleStateError::InvalidTaskInstanceId`], as [`CacheError::StaleState`], if the task
+    ///   instance ID is not found in the instance pool.
+    /// * [`StaleStateError::TaskAlreadyTerminated`], as [`CacheError::StaleState`], if the task is
+    ///   already in a terminal state.
+    /// * [`InternalError::TaskNotRunning`], as [`CacheError::Internal`], if the task is not in the
+    ///   running state.
     fn admit_success(&mut self, instance_id: TaskInstanceId) -> Result<(), CacheError> {
         if !self.instance_pool.contains(instance_id) {
             return Err(StaleStateError::InvalidTaskInstanceId.into());
@@ -1055,13 +1068,15 @@ impl TaskControlBlockBase {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`StaleStateError::InvalidTaskInstanceId`] if the task instance ID is not found in the
-    ///   instance pool. This can happen if the task instance has already been removed due to
-    ///   timeout.
-    /// * [`StaleStateError::TaskAlreadyTerminated`] if the task is already in a terminal state.
-    /// * [`InternalError::TaskNotRunning`] if the task is not in the running state.
+    /// * [`StaleStateError::InvalidTaskInstanceId`], as [`CacheError::StaleState`], if the task
+    ///   instance ID is not found in the instance pool. This can happen if the task instance has
+    ///   already been removed due to timeout.
+    /// * [`StaleStateError::TaskAlreadyTerminated`], as [`CacheError::StaleState`], if the task is
+    ///   already in a terminal state.
+    /// * [`InternalError::TaskNotRunning`], as [`CacheError::Internal`], if the task is not in the
+    ///   running state.
     fn succeed_task_instance(&mut self, instance_id: TaskInstanceId) -> Result<(), CacheError> {
         if !self.instance_pool.remove(instance_id) {
             return Err(StaleStateError::InvalidTaskInstanceId.into());
@@ -1092,13 +1107,15 @@ impl TaskControlBlockBase {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`StaleStateError::InvalidTaskInstanceId`] if the task instance ID is not found in the
-    ///   instance pool. This can happen if the task instance has already been removed due to
-    ///   timeout.
-    /// * [`StaleStateError::TaskAlreadyTerminated`] if the task is already in a terminal state.
-    /// * [`InternalError::TaskNotRunning`] if the task is not in the running state.
+    /// * [`StaleStateError::InvalidTaskInstanceId`], as [`CacheError::StaleState`], if the task
+    ///   instance ID is not found in the instance pool. This can happen if the task instance has
+    ///   already been removed due to timeout.
+    /// * [`StaleStateError::TaskAlreadyTerminated`], as [`CacheError::StaleState`], if the task is
+    ///   already in a terminal state.
+    /// * [`InternalError::TaskNotRunning`], as [`CacheError::Internal`], if the task is not in the
+    ///   running state.
     fn fail_task_instance(
         &mut self,
         task_instance_id: TaskInstanceId,
@@ -1177,7 +1194,7 @@ impl TaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskOutputAlreadyWritten`] if any of the task outputs has already been
     ///   written (the task output is assumed to be produced by a single source).
@@ -1207,10 +1224,10 @@ impl TaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`InputReader::read_as_task_input`]'s return values on failure.
-    /// * Forwards [`TaskInputsSerializer::append`]'s return values on failure.
+    /// * [`InputReader::read_as_task_input`]'s errors.
+    /// * [`TaskInputsSerializer::append`]'s errors, as [`InternalError::WireError`].
     async fn fetch_inputs(&self) -> Result<Vec<u8>, CacheError> {
         let mut serializer = TaskInputsSerializer::new();
         for input_reader in &self.inputs {

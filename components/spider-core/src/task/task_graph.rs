@@ -83,11 +83,11 @@ impl TimeoutPolicy {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`Error::InvalidTimeoutPolicy`] if:
-    ///   * `soft_timeout_ms` is less than [`MIN_TIMEOUT_MS`].
-    ///   * `hard_timeout_ms` is less than [`MIN_TIMEOUT_MS`].
+    ///   * `soft_timeout_ms` is less than [`MIN_TIMEOUT_MS`] or greater than [`MAX_TIMEOUT_MS`].
+    ///   * `hard_timeout_ms` is less than [`MIN_TIMEOUT_MS`] or greater than [`MAX_TIMEOUT_MS`].
     ///   * `hard_timeout_ms` is less than or equal to `soft_timeout_ms`.
     fn validate(&self) -> Result<(), Error> {
         if self.soft_timeout_ms < MIN_TIMEOUT_MS {
@@ -151,11 +151,14 @@ impl ExecutionPolicy {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`Error::InvalidExecutionPolicy`] if `max_num_instances` is 0 (i.e., no task instance can
     ///   be executed).
-    /// * Forwards [`TimeoutPolicy::validate`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`TimeoutPolicy::validate`]'s errors.
     fn validate(&self) -> Result<(), Error> {
         if self.max_num_instances == 0 {
             return Err(Error::InvalidExecutionPolicy(
@@ -411,9 +414,9 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`serde_json::from_str`]'s return values on failure.
+    /// * [`serde_json::from_str`]'s errors, as [`Error::SerdeJsonError`].
     pub fn from_json(json_str: &str) -> Result<Self, Error> {
         serde_json::from_str(json_str).map_err(Into::into)
     }
@@ -426,9 +429,9 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`serde_json::from_slice`]'s return values on failure.
+    /// * [`serde_json::from_slice`]'s errors, as [`Error::SerdeJsonError`].
     pub fn from_json_bytes(json: &[u8]) -> Result<Self, Error> {
         serde_json::from_slice(json).map_err(Error::from)
     }
@@ -441,10 +444,10 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
-    /// * Forwards [`Self::from_json_bytes`]'s return values on failure.
+    /// * [`decode_zstd_bytes`]'s errors.
+    /// * [`Self::from_json_bytes`]'s errors.
     pub fn from_zstd_compressed_json(bytes: &[u8]) -> Result<Self, Error> {
         Self::from_json_bytes(&decode_zstd_bytes(bytes)?)
     }
@@ -457,9 +460,9 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`rmp_serde::from_slice`]'s return values on failure.
+    /// * [`rmp_serde::from_slice`]'s errors, as [`Error::RmpSerdeDecodeError`].
     pub fn from_msgpack(bytes: &[u8]) -> Result<Self, Error> {
         rmp_serde::from_slice(bytes).map_err(Into::into)
     }
@@ -472,9 +475,9 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ExecutionPolicy::validate`]'s return values on failure.
+    /// * [`ExecutionPolicy::validate`]'s errors.
     pub fn new(
         commit_task: Option<TerminationTaskDescriptor>,
         cleanup_task: Option<TerminationTaskDescriptor>,
@@ -505,9 +508,9 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`serde_json::to_string`]'s return values on failure.
+    /// * [`serde_json::to_string`]'s errors, as [`Error::SerdeJsonError`].
     pub fn to_json(&self) -> Result<String, Error> {
         serde_json::to_string(&self).map_err(Into::into)
     }
@@ -520,10 +523,10 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`serde_json::to_vec`]'s return values on failure.
-    /// * Forwards [`encode_zstd_bytes`]'s return values on failure.
+    /// * [`serde_json::to_vec`]'s errors.
+    /// * [`encode_zstd_bytes`]'s errors, as [`Error::CompressionError`].
     pub fn to_zstd_compressed_json(&self) -> Result<Vec<u8>, Error> {
         let json = serde_json::to_vec(self)?;
         encode_zstd_bytes(&json).map_err(Error::from)
@@ -537,9 +540,9 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`rmp_serde::to_vec_named`]'s return values on failure.
+    /// * [`rmp_serde::to_vec_named`]'s errors, as [`Error::RmpSerdeEncodeError`].
     pub fn to_msgpack(&self) -> Result<Vec<u8>, Error> {
         rmp_serde::to_vec_named(&self).map_err(Into::into)
     }
@@ -552,10 +555,10 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ExecutionPolicy::validate`]'s return values on failure.
-    /// * Forwards [`Self::compute_and_update_dependencies_from_inputs`]'s return values on failure.
+    /// * [`ExecutionPolicy::validate`]'s errors.
+    /// * [`Self::compute_and_update_dependencies_from_inputs`]'s errors.
     pub fn insert_task(&mut self, task_descriptor: TaskDescriptor) -> Result<TaskIndex, Error> {
         if let Some(execution_policy) = &task_descriptor.execution_policy {
             execution_policy.validate()?;
@@ -695,9 +698,9 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::validate_and_retrieve_input_dep_indices`]'s return values on failure.
+    /// * [`Self::validate_and_retrieve_input_dep_indices`]'s errors.
     ///
     /// # Panics
     ///
@@ -763,9 +766,10 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`Error::InvalidTaskInputs`] if:
+    ///   * `input` is empty, since a task without inputs can't have input sources.
     ///   * The number of inputs doesn't match the number of input sources.
     ///   * The given input doesn't correspond to a valid task output in the graph.
     ///   * The type of input doesn't match the type of its corresponding input source.
@@ -829,9 +833,9 @@ impl TaskGraph {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SerializeSeq::serialize_element`]'s return values on failure.
+    /// * [`SerializeSeq::serialize_element`]'s errors.
     ///
     /// # Panics
     ///

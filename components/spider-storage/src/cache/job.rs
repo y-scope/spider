@@ -79,9 +79,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskGraph::create`]'s return values on failure.
+    /// * [`TaskGraph::create`]'s errors.
     pub async fn create(
         id: JobId,
         owner_id: ResourceGroupId,
@@ -175,9 +175,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskGraph::create`]'s return values on failure.
+    /// * [`TaskGraph::create`]'s errors.
     pub async fn recover(
         recoverable_job_context: RecoverableJobContext,
         inbound_queue_sender: InboundQueueSenderType,
@@ -303,10 +303,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobExecutionStateHandle::read_succeeded`]'s return values on failure.
-    /// * Forwards [`TaskGraph::read_output_payloads`]'s return values on failure.
+    /// * [`JobExecutionStateHandle::read_succeeded`]'s errors.
+    /// * [`TaskGraph::read_output_payloads`]'s errors.
     pub async fn get_outputs(&self) -> Result<Vec<TaskOutput>, CacheError> {
         let jcb = &self.inner;
         let job = jcb.job_execution_state.read_succeeded().await?;
@@ -320,11 +320,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::TaskGraphCorrupted`] if the job has no ready task.
-    /// * Forwards [`JobExecutionStateHandle::read_ready`]'s return values on failure.
-    /// * Forwards [`Self::submit_event_and_wait_for_reply`]'s return values on failure.
+    /// * [`InternalError::TaskGraphCorrupted`], as [`CacheError::Internal`], if the job has no
+    ///   ready task.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_ready`]'s errors.
+    /// * [`Self::submit_event_and_wait_for_reply`]'s errors.
     pub async fn start(&self) -> Result<(), CacheError> {
         let jcb = &self.inner;
         let job = jcb.job_execution_state.read_ready().await?;
@@ -355,11 +359,11 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`InboundQueueSender::send_task_ready`]'s return values on failure.
-    /// * Forwards [`InboundQueueSender::send_commit_ready`]'s return values on failure.
-    /// * Forwards [`InboundQueueSender::send_cleanup_ready`]'s return values on failure.
+    /// * [`InboundQueueSender::send_task_ready`]'s errors.
+    /// * [`InboundQueueSender::send_commit_ready`]'s errors.
+    /// * [`InboundQueueSender::send_cleanup_ready`]'s errors.
     pub async fn resend_ready_tasks(&self) -> Result<(), CacheError> {
         let jcb = &self.inner;
 
@@ -398,11 +402,11 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::create_regular_task_instance`]'s return values on failure.
-    /// * Forwards [`Self::create_commit_task_instance`]'s return values on failure.
-    /// * Forwards [`Self::create_cleanup_task_instance`]'s return values on failure.
+    /// * [`Self::create_regular_task_instance`]'s errors.
+    /// * [`Self::create_commit_task_instance`]'s errors.
+    /// * [`Self::create_cleanup_task_instance`]'s errors.
     pub async fn create_task_instance(
         &self,
         task_id: TaskId,
@@ -442,12 +446,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
-    /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
-    /// * Forwards [`Self::prepare_children`]'s return values on failure.
-    /// * Forwards [`Self::apply_task_instance_success`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_running`]'s errors.
+    /// * [`Self::prepare_children`]'s errors.
+    /// * [`Self::apply_task_instance_success`]'s errors.
     pub async fn succeed_task_instance(
         &self,
         task_instance_id: TaskInstanceId,
@@ -484,13 +491,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::UndefinedCommitTask`] if the job has no commit task.
-    /// * Forwards [`JobExecutionStateHandle::read_commit_ready`]'s return values on failure.
-    /// * Forwards [`SharedTerminationTaskControlBlock::succeed_task_instance`]'s return values on
-    ///   failure.
-    /// * Forwards [`Self::submit_event_and_wait_for_reply`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_commit_ready`]'s errors.
+    /// * [`SharedTerminationTaskControlBlock::succeed_task_instance`]'s errors.
+    /// * [`Self::submit_event_and_wait_for_reply`]'s errors.
     pub async fn succeed_commit_task_instance(
         &self,
         task_instance_id: TaskInstanceId,
@@ -519,13 +528,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::UndefinedCleanupTask`] if the job has no cleanup task.
-    /// * Forwards [`JobExecutionStateHandle::read_cleanup_ready`]'s return values on failure.
-    /// * Forwards [`SharedTerminationTaskControlBlock::succeed_task_instance`]'s return values on
-    ///   failure.
-    /// * Forwards [`Self::submit_event_and_wait_for_reply`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_cleanup_ready`]'s errors.
+    /// * [`SharedTerminationTaskControlBlock::succeed_task_instance`]'s errors.
+    /// * [`Self::submit_event_and_wait_for_reply`]'s errors.
     pub async fn succeed_cleanup_task_instance(
         &self,
         task_instance_id: TaskInstanceId,
@@ -567,22 +578,24 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
     /// * [`InternalError::UndefinedCommitTask`] if the job has no commit task.
     /// * [`InternalError::UndefinedCleanupTask`] if the job has no cleanup task.
-    /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
-    /// * Forwards [`JobExecutionStateHandle::read_commit_ready`]'s return values on failure.
-    /// * Forwards [`JobExecutionStateHandle::read_cleanup_ready`]'s return values on failure.
-    /// * Forwards [`SharedTaskControlBlock::fail_task_instance`]'s return values on failure.
-    /// * Forwards [`SharedTerminationTaskControlBlock::fail_task_instance`]'s return values on
-    ///   failure.
-    /// * Forwards [`InboundQueueSender::send_task_ready`]'s return values on failure.
-    /// * Forwards [`InboundQueueSender::send_commit_ready`]'s return values on failure.
-    /// * Forwards [`InboundQueueSender::send_cleanup_ready`]'s return values on failure.
-    /// * Forwards [`JobControlBlock::hit_hook`]'s return values on failure.
-    /// * Forwards [`Self::submit_event_and_wait_for_reply`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_running`]'s errors.
+    /// * [`JobExecutionStateHandle::read_commit_ready`]'s errors.
+    /// * [`JobExecutionStateHandle::read_cleanup_ready`]'s errors.
+    /// * [`SharedTaskControlBlock::fail_task_instance`]'s errors.
+    /// * [`SharedTerminationTaskControlBlock::fail_task_instance`]'s errors.
+    /// * [`InboundQueueSender::send_task_ready`]'s errors.
+    /// * [`InboundQueueSender::send_commit_ready`]'s errors.
+    /// * [`InboundQueueSender::send_cleanup_ready`]'s errors.
+    /// * [`JobControlBlock::hit_hook`]'s errors.
+    /// * [`Self::submit_event_and_wait_for_reply`]'s errors.
     pub async fn fail_task_instance(
         &self,
         task_instance_id: TaskInstanceId,
@@ -683,9 +696,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::submit_event_and_wait_for_reply`]'s return values on failure.
+    /// * [`Self::submit_event_and_wait_for_reply`]'s errors.
     pub async fn cancel(&self) -> Result<JobState, CacheError> {
         self.submit_event_and_wait_for_reply(TreeEventKind::CancelRoot, None)
             .await
@@ -722,9 +735,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
+    /// * [`JobExecutionStateHandle::read_running`]'s errors.
     pub(crate) async fn get_ready_task_indices(&self) -> Result<Vec<TaskIndex>, CacheError> {
         let job = self.inner.job_execution_state.read_running().await?;
         let ready_task_indices = job.task_graph.get_all_ready_task_indices().await;
@@ -741,9 +754,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::CacheDbDivergence`] if the cached state is not `from`.
+    /// * [`InternalError::CacheDbDivergence`], as [`CacheError::Internal`], if the cached state is
+    ///   not `from`.
     pub(crate) async fn apply_tree_state(
         &self,
         from: JobState,
@@ -811,14 +825,17 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`ReportRejection::TooDeep`] if the children would be deeper than [`MAX_DEPTH`].
-    /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
-    /// * Forwards [`SharedTaskControlBlock::admit_task_instance_success`]'s return values on
-    ///   failure.
-    /// * Forwards [`JobControlBlock::hit_hook`]'s return values on failure.
-    /// * Forwards [`ChildJobQuotaGuard::prepare_children`]'s return values on failure.
+    /// * [`ReportRejection::TooDeep`], as [`CacheError::ReportRejected`], if the children would be
+    ///   deeper than [`MAX_DEPTH`].
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_running`]'s errors.
+    /// * [`SharedTaskControlBlock::admit_task_instance_success`]'s errors.
+    /// * [`JobControlBlock::hit_hook`]'s errors.
+    /// * [`ChildJobQuotaGuard::prepare_children`]'s errors.
     ///
     /// [`ChildJobQuotaGuard::prepare_children`]:
     ///     crate::cache::child_job_quota::ChildJobQuotaGuard::prepare_children
@@ -863,17 +880,21 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::TaskGraphCorrupted`] if:
-    ///   * The job's count of incomplete tasks is already 0.
-    ///   * No incomplete tasks remain while new ready tasks are generated.
-    /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
-    /// * Forwards [`SharedTaskControlBlock::succeed_task_instance`]'s return values on failure.
-    /// * Forwards [`JobControlBlock::hit_hook`]'s return values on failure.
-    /// * Forwards [`InboundQueueSender::send_task_ready`]'s return values on failure.
-    /// * Forwards [`TaskGraph::read_output_payloads`]'s return values on failure.
-    /// * Forwards [`Self::submit_event_and_wait_for_reply`]'s return values on failure.
+    /// * [`InternalError::TaskGraphCorrupted`], as [`CacheError::Internal`], if no incomplete tasks
+    ///   remain while new ready tasks are generated.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_running`]'s errors.
+    /// * [`SharedTaskControlBlock::succeed_task_instance`]'s errors.
+    /// * [`JobControlBlock::hit_hook`]'s errors.
+    /// * [`InboundQueueSender::send_task_ready`]'s errors.
+    /// * [`TaskGraph::read_output_payloads`]'s errors.
+    /// * [`Self::submit_event_and_wait_for_reply`]'s errors.
+    /// * [`AtomicUsize::try_update`]'s errors, as [`InternalError::TaskGraphCorrupted`], if the
+    ///   job's count of incomplete tasks is already 0.
     async fn apply_task_instance_success(
         &self,
         task_instance_id: TaskInstanceId,
@@ -888,9 +909,11 @@ impl<
                 task_instance_id,
                 task_outputs,
                 prepared_children,
-                || jcb.partial_mutation_guard(TaskId::Index(tcb.index()), task_instance_id),
+                || -> PartialMutationGuard<'_> {
+                    jcb.partial_mutation_guard(TaskId::Index(tcb.index()), task_instance_id)
+                },
                 &jcb.hooks,
-                || jcb.hook_context(Some(task_instance_id)),
+                || -> HookContext { jcb.hook_context(Some(task_instance_id)) },
             )
             .await?;
         jcb.hit_hook(HookPoint::TaskSuccessAfterTcbFlip, Some(task_instance_id))
@@ -902,9 +925,11 @@ impl<
         // reporter reads them below.
         let num_incomplete_tasks = job
             .num_incomplete_tasks
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                count.checked_sub(1)
-            })
+            .try_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                |count| -> Option<usize> { count.checked_sub(1) },
+            )
             .map(|previous| previous - 1)
             .map_err(|_| {
                 InternalError::TaskGraphCorrupted("incomplete-task counter underflow".to_owned())
@@ -953,16 +978,22 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`CacheError::StaleState`] if:
-    ///   * The job's state does not accept the event.
-    ///   * The tree no longer tracks the job, which is then terminal and gets the error that its
-    ///     cached state calls for (see
-    ///     [`StateRequirement::ensure_met`](crate::cache::tree::StateRequirement::ensure_met)).
-    /// * [`InternalError::UntrackedLiveJob`] if the tree no longer tracks the job while its cached
-    ///   state accepts the event.
-    /// * Forwards [`TreeControlBlock::submit`]'s return values on failure.
+    /// * [`InternalError::UntrackedLiveJob`], as [`CacheError::Internal`], if the tree no longer
+    ///   tracks the job while its cached state accepts the event.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`TreeControlBlock::submit`]'s errors.
+    /// * [`StateRequirement::ensure_met`](crate::cache::tree::StateRequirement::ensure_met)'s
+    ///   errors, as [`CacheError::StaleState`], if the tree no longer tracks the job, which is then
+    ///   terminal and gets the error that its cached state calls for.
+    ///
+    /// ## Forwarded from values
+    ///
+    /// * The [`StaleStateError`] of the committer's [`TreeEventOutcome::Stale`] reply, as
+    ///   [`CacheError::StaleState`], if the job's state does not accept the event.
     async fn submit_event_and_wait_for_reply(
         &self,
         kind: TreeEventKind,
@@ -985,6 +1016,8 @@ impl<
             .await;
         match reply.await? {
             TreeEventOutcome::Applied(state) => Ok(state),
+            // yscope-linter: allow(errors-doc-opaque): the committer's stale-state error is
+            // documented
             TreeEventOutcome::Stale(error) => Err(error.into()),
             TreeEventOutcome::Untracked => {
                 let state = self.state().await;
@@ -1009,13 +1042,16 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskIndexOutOfBound`] if the task index is out of range.
-    /// * Forwards [`JobExecutionStateHandle::read_running`]'s return values on failure.
-    /// * Forwards [`SharedTaskControlBlock::register_task_instance`]'s return values on failure.
-    /// * Forwards [`JobControlBlock::hit_hook`]'s return values on failure.
-    /// * Forwards [`TaskInstancePoolConnector::register_task_instance`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_running`]'s errors.
+    /// * [`SharedTaskControlBlock::register_task_instance`]'s errors.
+    /// * [`JobControlBlock::hit_hook`]'s errors.
+    /// * [`TaskInstancePoolConnector::register_task_instance`]'s errors.
     async fn create_regular_task_instance(
         jcb: &JobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
         task_index: TaskIndex,
@@ -1067,16 +1103,18 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::UndefinedCommitTask`] if the job has no commit task.
-    /// * Forwards [`JobExecutionStateHandle::read_commit_ready`]'s return values on failure.
-    /// * Forwards [`TaskGraph::read_output_payloads`]'s return values on failure.
-    /// * Forwards [`SerializedTaskOutputs::serialize_with_size_hint`]'s return values on failure.
-    /// * Forwards [`SharedTerminationTaskControlBlock::register_task_instance`]'s return values on
-    ///   failure.
-    /// * Forwards [`TaskInstancePoolConnector::register_termination_task_instance`]'s return values
-    ///   on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_commit_ready`]'s errors.
+    /// * [`TaskGraph::read_output_payloads`]'s errors.
+    /// * [`SharedTerminationTaskControlBlock::register_task_instance`]'s errors.
+    /// * [`TaskInstancePoolConnector::register_termination_task_instance`]'s errors.
+    /// * [`SerializedTaskOutputs::serialize_with_size_hint`]'s errors, as
+    ///   [`InternalError::TaskOutputs`].
     async fn create_commit_task_instance(
         jcb: &JobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
         execution_manager_id: ExecutionManagerId,
@@ -1129,14 +1167,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::UndefinedCleanupTask`] if the job has no cleanup task.
-    /// * Forwards [`JobExecutionStateHandle::read_cleanup_ready`]'s return values on failure.
-    /// * Forwards [`SharedTerminationTaskControlBlock::register_task_instance`]'s return values on
-    ///   failure.
-    /// * Forwards [`TaskInstancePoolConnector::register_termination_task_instance`]'s return values
-    ///   on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobExecutionStateHandle::read_cleanup_ready`]'s errors.
+    /// * [`SharedTerminationTaskControlBlock::register_task_instance`]'s errors.
+    /// * [`TaskInstancePoolConnector::register_termination_task_instance`]'s errors.
     async fn create_cleanup_task_instance(
         jcb: &JobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
         execution_manager_id: ExecutionManagerId,
@@ -1212,9 +1251,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TestHooks::hit`]'s return values on failure.
+    /// * [`TestHooks::hit`]'s errors.
     async fn hit_hook(
         &self,
         point: HookPoint,
@@ -1311,9 +1350,10 @@ impl<R: InboundQueueSender, T: TaskInstancePoolConnector> JobExecutionStateHandl
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobExecutionState::ensure_running`]'s return values on failure.
+    /// * [`Self::validate_and_read`]'s errors, with [`JobExecutionState::ensure_running`] as the
+    ///   validator.
     async fn read_running(
         &self,
     ) -> Result<RwLockReadGuard<'_, JobExecutionState<R, T>>, CacheError> {
@@ -1327,9 +1367,10 @@ impl<R: InboundQueueSender, T: TaskInstancePoolConnector> JobExecutionStateHandl
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobExecutionState::ensure_commit_ready`]'s return values on failure.
+    /// * [`Self::validate_and_read`]'s errors, with [`JobExecutionState::ensure_commit_ready`] as
+    ///   the validator.
     async fn read_commit_ready(
         &self,
     ) -> Result<RwLockReadGuard<'_, JobExecutionState<R, T>>, CacheError> {
@@ -1343,9 +1384,10 @@ impl<R: InboundQueueSender, T: TaskInstancePoolConnector> JobExecutionStateHandl
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobExecutionState::ensure_cleanup_ready`]'s return values on failure.
+    /// * [`Self::validate_and_read`]'s errors, with [`JobExecutionState::ensure_cleanup_ready`] as
+    ///   the validator.
     async fn read_cleanup_ready(
         &self,
     ) -> Result<RwLockReadGuard<'_, JobExecutionState<R, T>>, CacheError> {
@@ -1359,9 +1401,10 @@ impl<R: InboundQueueSender, T: TaskInstancePoolConnector> JobExecutionStateHandl
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobExecutionState::ensure_succeeded`]'s return values on failure.
+    /// * [`Self::validate_and_read`]'s errors, with [`JobExecutionState::ensure_succeeded`] as the
+    ///   validator.
     async fn read_succeeded(
         &self,
     ) -> Result<RwLockReadGuard<'_, JobExecutionState<R, T>>, CacheError> {
@@ -1375,9 +1418,10 @@ impl<R: InboundQueueSender, T: TaskInstancePoolConnector> JobExecutionStateHandl
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobExecutionState::ensure_ready`]'s return values on failure.
+    /// * [`Self::validate_and_read`]'s errors, with [`JobExecutionState::ensure_ready`] as the
+    ///   validator.
     async fn read_ready(&self) -> Result<RwLockReadGuard<'_, JobExecutionState<R, T>>, CacheError> {
         self.validate_and_read(JobExecutionState::ensure_ready)
             .await
@@ -1389,9 +1433,9 @@ impl<R: InboundQueueSender, T: TaskInstancePoolConnector> JobExecutionStateHandl
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards `validator`'s return values on failure.
+    /// * `validator`'s errors.
     async fn validate_and_read(
         &self,
         validator: fn(&JobExecutionState<R, T>) -> Result<(), CacheError>,
@@ -1432,10 +1476,12 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::JobNotStarted`] if the job hasn't been started yet.
-    /// * [`StaleStateError::JobNoLongerRunning`] if the job is no longer running.
+    /// * [`InternalError::JobNotStarted`], as [`CacheError::Internal`], if the job hasn't been
+    ///   started yet.
+    /// * [`StaleStateError::JobNoLongerRunning`], as [`CacheError::StaleState`], if the job is no
+    ///   longer running.
     fn ensure_running(&self) -> Result<(), CacheError> {
         if !self.state.is_running() {
             if matches!(self.state, JobState::Ready) {
@@ -1450,11 +1496,12 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::UnexpectedJobState`] if the job is in an unexpected state.
-    /// * [`StaleStateError::JobNoLongerCommitReady`] if the job is not commit-ready and the request
-    ///   is stale.
+    /// * [`InternalError::UnexpectedJobState`], as [`CacheError::Internal`], if the job is in an
+    ///   unexpected state.
+    /// * [`StaleStateError::JobNoLongerCommitReady`], as [`CacheError::StaleState`], if the job is
+    ///   not commit-ready and the request is stale.
     fn ensure_commit_ready(&self) -> Result<(), CacheError> {
         if !matches!(self.state, JobState::CommitReady) {
             if self.state.is_terminal()
@@ -1478,11 +1525,12 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::UnexpectedJobState`] if the job is in an unexpected state.
-    /// * [`StaleStateError::JobNoLongerCleanupReady`] if the job is not cleanup-ready and the
-    ///   request is stale.
+    /// * [`InternalError::UnexpectedJobState`], as [`CacheError::Internal`], if the job is in an
+    ///   unexpected state.
+    /// * [`StaleStateError::JobNoLongerCleanupReady`], as [`CacheError::StaleState`], if the job is
+    ///   not cleanup-ready and the request is stale.
     fn ensure_cleanup_ready(&self) -> Result<(), CacheError> {
         if !matches!(self.state, JobState::CleanupReady) {
             if self.state.is_terminal() || matches!(self.state, JobState::BlockingOnChildren) {
@@ -1501,9 +1549,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`StaleStateError::JobNotSucceeded`] if the job is not in [`JobState::Succeeded`].
+    /// * [`StaleStateError::JobNotSucceeded`], as [`CacheError::StaleState`], if the job is not in
+    ///   [`JobState::Succeeded`].
     fn ensure_succeeded(&self) -> Result<(), CacheError> {
         if !matches!(self.state, JobState::Succeeded) {
             return Err(StaleStateError::JobNotSucceeded(self.state).into());
@@ -1515,9 +1564,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`StaleStateError::JobAlreadyStarted`] if the job has already started.
+    /// * [`StaleStateError::JobAlreadyStarted`], as [`CacheError::StaleState`], if the job has
+    ///   already started.
     fn ensure_ready(&self) -> Result<(), CacheError> {
         if !matches!(self.state, JobState::Ready) {
             return Err(StaleStateError::JobAlreadyStarted.into());
@@ -2255,9 +2305,9 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SharedJobControlBlock::apply_tree_state`]'s return values on failure.
+    /// * [`SharedJobControlBlock::apply_tree_state`]'s errors.
     async fn create_running_test_jcb(job_id: JobId) -> Result<TestJcb, CacheError> {
         let (jcb, _receivers) = create_test_jcb_with_independent_tasks(job_id, 2).await;
         jcb.apply_tree_state(JobState::Ready, JobState::Running)
@@ -2269,9 +2319,9 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SharedTaskControlBlock::register_task_instance`]'s return values on failure.
+    /// * [`SharedTaskControlBlock::register_task_instance`]'s errors.
     async fn register_test_task_instance(
         jcb: &TestJcb,
         task_index: TaskIndex,

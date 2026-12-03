@@ -373,10 +373,13 @@ fn spawn_scheduler_with_reschedule(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`anyhow::Error`] if fewer than `n` assignments arrive within [`DRAIN_DEADLINE`].
-/// * Forwards [`DispatchQueueHandle::dequeue`]'s return values on failure.
+///
+/// ## Forwarded from calls
+///
+/// * [`DispatchQueueHandle::dequeue`]'s errors.
 async fn drain_n(
     dispatch_queue_handle: &dyn DispatchQueueHandle,
     n: usize,
@@ -403,9 +406,9 @@ async fn drain_n(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`DispatchQueueHandle::dequeue`]'s return values on failure.
+/// * [`DispatchQueueHandle::dequeue`]'s errors.
 ///
 /// # Panics
 ///
@@ -561,10 +564,13 @@ fn make_scheduler_with_reschedule(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`anyhow::Error`] if the predicate does not hold within [`DRAIN_DEADLINE`].
-/// * Forwards [`RoundRobin::tick`]'s return values on failure.
+///
+/// ## Forwarded from calls
+///
+/// * [`RoundRobin::tick`]'s errors.
 async fn tick_until(
     scheduler: &mut TestScheduler,
     predicate: impl Fn(&TestScheduler) -> bool,
@@ -590,11 +596,14 @@ async fn tick_until(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`anyhow::Error`] if fewer than `n` assignments arrive within [`DRAIN_DEADLINE`].
-/// * Forwards [`RoundRobin::tick`]'s return values on failure.
-/// * Forwards [`DispatchQueueHandle::dequeue`]'s return values on failure.
+///
+/// ## Forwarded from calls
+///
+/// * [`RoundRobin::tick`]'s errors.
+/// * [`DispatchQueueHandle::dequeue`]'s errors.
 async fn tick_and_drain_n(
     scheduler: &mut TestScheduler,
     reader: &DispatchQueueReader,
@@ -622,10 +631,10 @@ async fn tick_and_drain_n(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`RoundRobin::tick`]'s return values on failure.
-/// * Forwards [`DispatchQueueHandle::dequeue`]'s return values on failure.
+/// * [`RoundRobin::tick`]'s errors.
+/// * [`DispatchQueueHandle::dequeue`]'s errors.
 ///
 /// # Panics
 ///
@@ -661,12 +670,15 @@ async fn assert_no_further_assignments(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`anyhow::Error`] if `finalizing_task_id` is a regular [`TaskId::Index`] task.
-/// * Forwards [`tick_until`]'s return values on failure.
-/// * Forwards [`tick_and_drain_n`]'s return values on failure.
-/// * Forwards [`assert_no_further_assignments`]'s return values on failure.
+///
+/// ## Forwarded from calls
+///
+/// * [`tick_until`]'s errors.
+/// * [`tick_and_drain_n`]'s errors.
+/// * [`assert_no_further_assignments`]'s errors.
 ///
 /// # Panics
 ///

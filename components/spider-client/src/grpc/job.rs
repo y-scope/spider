@@ -39,19 +39,19 @@ impl JobOrchestrationClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`ClientError::Transport`] if tonic cannot create or connect to the endpoint.
+    /// * [`ConnectionPool::connect`]'s errors, as [`ClientError::Transport`], if tonic cannot
+    ///   create or connect to the endpoint.
     pub async fn connect(
         endpoint: Endpoint,
         pool_size: NonZeroUsize,
         retry_config: RetryConfig,
     ) -> Result<Self, ClientError> {
-        let connection_pool = ConnectionPool::connect(endpoint, pool_size, |channel| {
-            JobOrchestrationServiceClient::new(channel)
-        })
-        .await
-        .map_err(to_transport_error)?;
+        let connection_pool =
+            ConnectionPool::connect(endpoint, pool_size, JobOrchestrationServiceClient::new)
+                .await
+                .map_err(to_transport_error)?;
 
         Ok(Self {
             connection_pool,
@@ -68,13 +68,18 @@ impl JobOrchestrationClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskGraph::to_zstd_compressed_json`]'s return values on failure as
-    ///   [`ClientError::Serialization`].
-    /// * Forwards [`TaskGraphInput::to_zstd_compressed_bytes`]'s return values on failure as
-    ///   [`ClientError::Serialization`].
-    /// * Forwards [`JobOrchestrationServiceClient::register_job`]'s return values on failure.
+    /// * [`call_with_retry`]'s errors, mapped by their gRPC status code into
+    ///   [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
+    /// * [`JobOrchestrationServiceClient::register_job`]'s errors, mapped by their gRPC status code
+    ///   into [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
+    /// * [`TaskGraph::to_zstd_compressed_json`]'s errors, as [`ClientError::Serialization`].
+    /// * [`TaskGraphInput::to_zstd_compressed_bytes`]'s errors, as [`ClientError::Serialization`].
     pub async fn submit_job(
         &self,
         resource_group_id: ResourceGroupId,
@@ -113,10 +118,17 @@ impl JobOrchestrationClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobOrchestrationServiceClient::start_job`]'s return values on failure.
-    /// * Forwards [`job_state_response_to_result`]'s return values on failure.
+    /// * [`job_state_response_to_result`]'s errors.
+    /// * [`call_with_retry`]'s errors, mapped by their gRPC status code into
+    ///   [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
+    /// * [`JobOrchestrationServiceClient::start_job`]'s errors, mapped by their gRPC status code
+    ///   into [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
     pub async fn start_job(&self, job_id: JobId) -> Result<JobState, ClientError> {
         let pool = self.connection_pool.clone();
         let response = call_with_retry(self.retry_config, move || {
@@ -141,10 +153,17 @@ impl JobOrchestrationClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobOrchestrationServiceClient::cancel_job`]'s return values on failure.
-    /// * Forwards [`job_state_response_to_result`]'s return values on failure.
+    /// * [`job_state_response_to_result`]'s errors.
+    /// * [`call_with_retry`]'s errors, mapped by their gRPC status code into
+    ///   [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
+    /// * [`JobOrchestrationServiceClient::cancel_job`]'s errors, mapped by their gRPC status code
+    ///   into [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
     pub async fn cancel_job(&self, job_id: JobId) -> Result<JobState, ClientError> {
         let pool = self.connection_pool.clone();
         let response = call_with_retry(self.retry_config, move || {
@@ -169,10 +188,17 @@ impl JobOrchestrationClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobOrchestrationServiceClient::get_job_state`]'s return values on failure.
-    /// * Forwards [`job_state_response_to_result`]'s return values on failure.
+    /// * [`job_state_response_to_result`]'s errors.
+    /// * [`call_with_retry`]'s errors, mapped by their gRPC status code into
+    ///   [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
+    /// * [`JobOrchestrationServiceClient::get_job_state`]'s errors, mapped by their gRPC status
+    ///   code into [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
     pub async fn get_job_state(&self, job_id: JobId) -> Result<JobState, ClientError> {
         let pool = self.connection_pool.clone();
         let response = call_with_retry(self.retry_config, move || {
@@ -198,11 +224,18 @@ impl JobOrchestrationClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SerializedTaskOutputs::deserialize_from_raw`]'s return values on failure as
+    /// * [`call_with_retry`]'s errors, mapped by their gRPC status code into
+    ///   [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
+    /// * [`JobOrchestrationServiceClient::get_job_outputs`]'s errors, mapped by their gRPC status
+    ///   code into [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
+    /// * [`SerializedTaskOutputs::deserialize_from_raw`]'s errors, as
     ///   [`ClientError::Deserialization`].
-    /// * Forwards [`JobOrchestrationServiceClient::get_job_outputs`]'s return values on failure.
     pub async fn get_job_outputs(&self, job_id: JobId) -> Result<Vec<TaskOutput>, ClientError> {
         let pool = self.connection_pool.clone();
         let response = call_with_retry(self.retry_config, move || {
@@ -228,9 +261,16 @@ impl JobOrchestrationClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobOrchestrationServiceClient::get_job_error`]'s return values on failure.
+    /// * [`call_with_retry`]'s errors, mapped by their gRPC status code into
+    ///   [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
+    /// * [`JobOrchestrationServiceClient::get_job_error`]'s errors, mapped by their gRPC status
+    ///   code into [`ClientError::JobNotFound`], [`ClientError::InvalidJobState`],
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
     pub async fn get_job_error(&self, job_id: JobId) -> Result<String, ClientError> {
         let pool = self.connection_pool.clone();
         let response = call_with_retry(self.retry_config, move || {
@@ -256,10 +296,13 @@ impl JobOrchestrationClient {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * [`ClientError::UnspecifiedJobState`] if the server reports an unspecified job state.
-/// * [`ClientError::Transport`] if `response` carries an unrecognized job state.
+/// * [`JobState::try_from`]'s errors, mapped into [`ClientError::UnspecifiedJobState`] if the
+///   server reports an unspecified job state, and into [`ClientError::Transport`] for any other
+///   conversion error.
+/// * [`storage::JobState::try_from`]'s errors, as [`ClientError::Transport`], if `response` carries
+///   an unrecognized job state.
 fn job_state_response_to_result(
     response: storage::JobStateResponse,
 ) -> Result<JobState, ClientError> {
@@ -281,8 +324,10 @@ fn job_state_response_to_result(
 /// * [`ClientError::InvalidJobState`] for `FAILED_PRECONDITION`.
 /// * [`ClientError::InvalidArgument`] for `INVALID_ARGUMENT`.
 /// * [`ClientError::Unauthenticated`] for `UNAUTHENTICATED`.
-/// * [`ClientError::Transport`] for `UNAVAILABLE` (a lost or unestablished connection).
-/// * [`ClientError::Server`] for any other code.
+/// * [`ClientError::Transport`] for `UNAVAILABLE` (an unestablished connection or an unavailable
+///   server).
+/// * [`ClientError::Server`] for any other code, including `UNKNOWN`, which tonic uses for a
+///   client-side transport failure such as a dropped connection.
 fn job_status_to_error(status: &Status) -> ClientError {
     match status.code() {
         Code::NotFound => ClientError::JobNotFound,

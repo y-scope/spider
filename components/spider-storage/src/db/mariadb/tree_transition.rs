@@ -30,20 +30,21 @@ impl MariaDbStorageConnector {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`DbError::PayloadRejected`] if the database rejects a child insertion's payload as too
-    ///   large, or if the connection breaks during a child insertion whose payload exceeds the
-    ///   database's current `max_allowed_packet`.
-    /// * Forwards [`UpdateStatement::group`]'s return values on failure.
-    /// * Forwards [`chunk_child_insertions`]'s return values on failure.
-    /// * Forwards [`Self::apply_single_row_update_in_statement`]'s return values on failure.
-    /// * Forwards [`sqlx::Pool::begin`]'s return values on failure.
-    /// * Forwards [`Self::check_fence`]'s return values on failure.
-    /// * Forwards [`Self::execute_update_statement`]'s return values on failure.
-    /// * Forwards [`UpdateStatement::ensure_every_row_matched`]'s return values on failure.
-    /// * Forwards [`insert_child_job_rows`]'s return values on failure.
-    /// * Forwards [`sqlx::Transaction::commit`]'s return values on failure.
+    /// * [`UpdateStatement::group`]'s errors.
+    /// * [`chunk_child_insertions`]'s errors.
+    /// * [`Self::apply_single_row_update_in_statement`]'s errors.
+    /// * [`sqlx::Pool::begin`]'s errors.
+    /// * [`Self::check_fence`]'s errors.
+    /// * [`Self::execute_update_statement`]'s errors.
+    /// * [`UpdateStatement::ensure_every_row_matched`]'s errors.
+    /// * [`sqlx::Transaction::commit`]'s errors.
+    /// * [`insert_child_job_rows`]'s errors, which [`Self::classify_child_insertion_failure`] maps:
+    ///   a [`DbError::Sql`] into [`DbError::PayloadRejected`] if the database rejects a child
+    ///   insertion's payload as too large, or if the connection breaks during a child insertion
+    ///   whose payload exceeds the database's current `max_allowed_packet`, and into
+    ///   [`DbError::Sql`] otherwise. [`DbError::CorruptedDbState`] is forwarded unchanged.
     pub(super) async fn write_tree_transition(
         &self,
         transition: TreeTransition<'_>,
@@ -128,14 +129,13 @@ impl MariaDbStorageConnector {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`sqlx::Pool::acquire`]'s return values on failure.
-    /// * Forwards [`Self::execute_update_statement`]'s return values on failure.
-    /// * Forwards [`Self::probe_fence`]'s return values on failure, if the statement matched no
-    ///   row.
-    /// * Forwards [`UpdateStatement::ensure_every_row_matched`]'s return values on failure, if the
-    ///   statement matched no row while the fence holds this connector's session.
+    /// * [`sqlx::Pool::acquire`]'s errors.
+    /// * [`Self::execute_update_statement`]'s errors.
+    /// * [`Self::probe_fence`]'s errors, if the statement matched no row.
+    /// * [`UpdateStatement::ensure_every_row_matched`]'s errors, if the statement matched no row
+    ///   while the fence holds this connector's session.
     async fn apply_single_row_update_in_statement(
         &self,
         statement: &UpdateStatement,
@@ -161,9 +161,9 @@ impl MariaDbStorageConnector {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`sqlx::query::Query::execute`]'s return values on failure.
+    /// * [`sqlx::query::Query::execute`]'s errors.
     async fn execute_update_statement(
         &self,
         connection: &mut MySqlConnection,
@@ -213,12 +213,16 @@ impl UpdateStatement {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`DbError::ValueSerializationFailure`] if any outputs fail to serialize.
     /// * [`DbError::ErrorMessageTooLarge`] if any error message exceeds `max_row_payload`.
     /// * [`DbError::OutputsTooLarge`] if any serialized outputs exceed the space remaining in
     ///   `max_row_payload` after their error message.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`SerializedTaskOutputs::serialize_with_size_hint`]'s errors, as
+    ///   [`DbError::ValueSerializationFailure`], if any outputs fail to serialize.
     fn group(
         updates: Vec<JobStateUpdate>,
         max_payload: u64,
@@ -360,7 +364,7 @@ impl UpdateStatement {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::CorruptedDbState`] if fewer rows matched than the statement updates, that is,
     ///   if a row is missing or not in the statement's `from` state.
@@ -529,7 +533,7 @@ impl<RowType> UpdateGroup<RowType> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`DbError::ChildTooLarge`] if any insertion's payload exceeds `max_row_payload`.
 fn chunk_child_insertions<'insertion_lifetime, 'buffer_lifetime>(
@@ -611,12 +615,15 @@ fn exceeds_max_allowed_packet(chunk: &[ChildJobInsertion<'_>], max_allowed_packe
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
-/// * [`DbError::CorruptedDbState`] if:
-///   * An insertion's depth doesn't fit in the `depth` column.
-///   * The database returns a different number of IDs than rows.
-/// * Forwards [`sqlx::query::QueryScalar::fetch_all`]'s return values on failure.
+/// * [`DbError::CorruptedDbState`] if the database returns a different number of IDs than rows.
+///
+/// ## Forwarded from calls
+///
+/// * [`sqlx::query::QueryScalar::fetch_all`]'s errors.
+/// * [`DepthColumn::try_from`]'s errors, as [`DbError::CorruptedDbState`], if an insertion's depth
+///   doesn't fit in the `depth` column.
 async fn insert_child_job_rows(
     connection: &mut MySqlConnection,
     chunk: &[ChildJobInsertion<'_>],
@@ -1275,12 +1282,15 @@ mod fence_tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`tokio::task::JoinError`] if the task running the newer connector's `connect` panics or
-    ///   is cancelled.
-    /// * Forwards [`sqlx::Transaction::commit`]'s return values on failure.
-    /// * Forwards [`tokio::time::timeout`]'s return values on failure.
+    /// * [`tokio::task::JoinError`] if the newer connector's task, which runs `connect`, panics,
+    ///   including when `connect` fails, or is cancelled.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`sqlx::Transaction::commit`]'s errors.
+    /// * [`tokio::time::timeout`]'s errors.
     ///
     /// # Panics
     ///
@@ -1327,10 +1337,10 @@ mod fence_tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`sqlx::RawSql::execute`]'s return values on failure.
-    /// * Forwards [`sqlx::Acquire::begin`]'s return values on failure.
+    /// * [`sqlx::RawSql::execute`]'s errors.
+    /// * [`sqlx::Acquire::begin`]'s errors.
     async fn begin_at_isolation_level<'connection>(
         connection: &'connection mut MySqlConnection,
         isolation_level: &str,
@@ -1348,10 +1358,10 @@ mod fence_tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`sqlx::RawSql::execute`]'s return values on failure.
-    /// * Forwards [`sqlx::query::QueryScalar::fetch_one`]'s return values on failure.
+    /// * [`sqlx::RawSql::execute`]'s errors.
+    /// * [`sqlx::query::QueryScalar::fetch_one`]'s errors.
     ///
     /// # Panics
     ///

@@ -64,7 +64,7 @@ pub trait StorageClient: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageResponseError::StaleSession`] if `session_id` no longer matches storage's current
     ///   session.
@@ -92,7 +92,7 @@ pub trait StorageClient: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageResponseError::StaleSession`] if `session_id` no longer matches storage's current
     ///   session.
@@ -126,7 +126,7 @@ pub trait StorageClient: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageResponseError::StaleSession`] if `session_id` no longer matches storage's current
     ///   session.

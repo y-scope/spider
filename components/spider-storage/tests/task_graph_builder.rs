@@ -21,9 +21,9 @@ pub type SubmittedTaskGraph = spider_core::task::TaskGraph;
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`spider_core::task::TaskGraph::to_zstd_compressed_json`]'s return values on failure.
+/// * [`spider_core::task::TaskGraph::to_zstd_compressed_json`]'s errors.
 pub fn compress_task_graph(task_graph: &SubmittedTaskGraph) -> Result<Vec<u8>> {
     Ok(task_graph.to_zstd_compressed_json()?)
 }
@@ -33,9 +33,9 @@ pub fn compress_task_graph(task_graph: &SubmittedTaskGraph) -> Result<Vec<u8>> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`TaskGraphInput::to_zstd_compressed_bytes`]'s return values on failure.
+/// * [`TaskGraphInput::to_zstd_compressed_bytes`]'s errors.
 pub fn compress_job_inputs(task_graph_input: &TaskGraphInput) -> Result<Vec<u8>> {
     Ok(task_graph_input.to_zstd_compressed_bytes()?)
 }

@@ -18,10 +18,14 @@ use crate::unpack::UnpackError;
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
-/// * [`Code::InvalidArgument`] (as [`UnpackError`]) if the task ID is absent or carries an index
-///   that cannot be represented.
+/// * [`UnpackError`] with [`Code::InvalidArgument`] if the task ID is absent.
+///
+/// ## Forwarded from calls
+///
+/// * [`TaskId::try_from`]'s errors, as [`UnpackError`], with [`Code::InvalidArgument`], if the task
+///   ID has no kind or carries an index that cannot be represented.
 pub(super) fn unpack_task_id(task_id: Option<common::TaskId>) -> Result<TaskId, UnpackError> {
     let task_id = task_id.ok_or_else(|| UnpackError {
         code: Code::InvalidArgument,

@@ -71,10 +71,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`StorageServerError::Stopping`] if any of the background tasks does not stop before
-    ///   timeout, or exits on an error or a panic.
+    /// * [`StorageServerError::Stopping`] if the task instance pool or the job cache GC exits on an
+    ///   error or a panic.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`tokio::time::timeout`]'s errors, as [`StorageServerError::Stopping`], if any of the
+    ///   background tasks does not stop before timeout.
     pub async fn stop(self) -> Result<(), StorageServerError> {
         self.shutdown_handle.shut_down_gracefully();
         self.task_tracker.close();
@@ -161,9 +166,9 @@ impl<
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`create_runtime_with_hooks`]'s return values on failure.
+/// * [`create_runtime_with_hooks`]'s errors.
 pub async fn create_runtime(
     config: &RuntimeConfig,
 ) -> Result<
@@ -181,13 +186,13 @@ pub async fn create_runtime(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`MariaDbStorageConnector::connect`]'s return values on failure.
-/// * Forwards [`create_task_instance_pool`]'s return values on failure.
-/// * Forwards [`create_job_cache_gc`]'s return values on failure.
-/// * Forwards [`recover_trees`]'s return values on failure.
-/// * Forwards [`ServiceState::recover`]'s return values on failure.
+/// * [`MariaDbStorageConnector::connect`]'s errors.
+/// * [`recover_trees`]'s errors.
+/// * [`ServiceState::recover`]'s errors.
+/// * [`create_task_instance_pool`]'s errors, as [`CacheError`].
+/// * [`create_job_cache_gc`]'s errors, as [`CacheError`].
 pub async fn create_runtime_with_hooks(
     config: &RuntimeConfig,
     hooks: TestHooks,

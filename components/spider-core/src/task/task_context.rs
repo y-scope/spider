@@ -29,7 +29,7 @@ impl TaskContext {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`Error::InvalidTaskContext`] if task-graph outputs are omitted for a commit task or
     ///   provided for any other task.
