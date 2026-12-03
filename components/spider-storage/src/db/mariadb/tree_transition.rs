@@ -1253,6 +1253,7 @@ mod fence_tests {
                 inputs: vec![],
                 outputs: vec![],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task insertion should succeed");
         create_validated_submission(task_graph, TaskGraphInputBuilder::new().build())

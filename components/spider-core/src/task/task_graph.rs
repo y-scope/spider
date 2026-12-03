@@ -186,12 +186,13 @@ impl Default for ExecutionPolicy {
 /// * TDL context (including package name and task function name).
 /// * Execution policy (e.g., retry and concurrency settings).
 /// * Task inputs and outputs, represented as data-flow dependencies (positionally).
-/// * Parent and child tasks which imply control-flow dependencies.
+/// * Parent and child tasks, connected by data-flow or control-flow dependencies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Task {
     idx: TaskIndex,
     tdl_context: TdlContext,
     execution_policy: ExecutionPolicy,
+    has_only_job_inputs: bool,
     parent_indices: Vec<TaskIndex>,
     child_indices: Vec<TaskIndex>,
     input_dep_indices: Vec<DataflowDependencyIndex>,
@@ -216,10 +217,18 @@ impl Task {
 
     /// # Returns
     ///
-    /// Whether this task has no parent tasks. A task with no parent tasks is considered an input
-    /// task.
+    /// Whether all inputs of this task are job inputs. Such a task is considered an input task.
     #[must_use]
     pub const fn is_input_task(&self) -> bool {
+        self.has_only_job_inputs
+    }
+
+    /// # Returns
+    ///
+    /// Whether this task has no parent tasks. A task with no parent tasks is considered a root
+    /// task.
+    #[must_use]
+    pub const fn is_root_task(&self) -> bool {
         self.parent_indices.is_empty()
     }
 
@@ -266,6 +275,7 @@ impl Task {
         idx: TaskIndex,
         tdl_context: TdlContext,
         execution_policy: Option<ExecutionPolicy>,
+        has_only_job_inputs: bool,
         input_dep_indices: Vec<DataflowDependencyIndex>,
         output_dep_indices: Vec<DataflowDependencyIndex>,
         parent_indices: Vec<TaskIndex>,
@@ -274,6 +284,7 @@ impl Task {
             idx,
             tdl_context,
             execution_policy: execution_policy.unwrap_or_default(),
+            has_only_job_inputs,
             parent_indices,
             child_indices: Vec::new(),
             input_dep_indices,
@@ -380,6 +391,11 @@ pub struct TaskDescriptor {
     /// * `None`: All inputs are graph inputs (i.e., external inputs with no source tasks). This
     ///   indicates the task is an input task to the graph.
     pub input_sources: Option<Vec<TaskInputOutputIndex>>,
+
+    /// Tasks that must succeed before this task can be scheduled, in addition to the tasks implied
+    /// by `input_sources`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wait_for: Vec<TaskIndex>,
 }
 
 /// A self-contained descriptor of a termination task that captures all information needed for a
@@ -549,31 +565,65 @@ impl TaskGraph {
 
     /// Inserts a new task into the graph with the given details.
     ///
+    /// The task graph is only updated after the task descriptor has been validated. If the
+    /// validation fails, the task graph remains unchanged.
+    ///
     /// # Returns
     ///
-    /// The index of the newly inserted task.
+    /// The index of the newly inserted task on success.
     ///
     /// # Errors
     ///
     /// ## Forwarded from calls
     ///
     /// * [`ExecutionPolicy::validate`]'s errors.
-    /// * [`Self::compute_and_update_dependencies_from_inputs`]'s errors.
+    /// * [`Self::validate_and_retrieve_input_dep_indices`]'s errors.
+    /// * [`Self::validate_and_compute_parent_indices`]'s errors.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any computed parent task index references a non-existent task, which indicates a
+    /// bug in the task graph implementation.
     pub fn insert_task(&mut self, task_descriptor: TaskDescriptor) -> Result<TaskIndex, Error> {
-        if let Some(execution_policy) = &task_descriptor.execution_policy {
+        let TaskDescriptor {
+            tdl_context,
+            execution_policy,
+            inputs,
+            outputs,
+            input_sources,
+            wait_for,
+        } = task_descriptor;
+        if let Some(execution_policy) = &execution_policy {
             execution_policy.validate()?;
         }
 
+        let has_only_job_inputs = input_sources.is_none();
+        let sourced_input_dep_indices = input_sources
+            .as_deref()
+            .map(|input_sources| {
+                self.validate_and_retrieve_input_dep_indices(&inputs, input_sources)
+            })
+            .transpose()?;
+        let parent_indices =
+            self.validate_and_compute_parent_indices(input_sources.as_deref(), wait_for)?;
+
         let task_idx = self.get_next_task_index();
-        let (input_dep_indices, parent_indices) = self
-            .compute_and_update_dependencies_from_inputs(
-                task_idx,
-                &task_descriptor.inputs,
-                task_descriptor.input_sources,
-            )?;
+        let input_dep_indices = match sourced_input_dep_indices {
+            Some(sourced_input_dep_indices) => {
+                self.connect_sourced_inputs(task_idx, &sourced_input_dep_indices);
+                sourced_input_dep_indices
+            }
+            None => self.create_job_inputs(task_idx, inputs),
+        };
+        for parent_idx in &parent_indices {
+            self.tasks
+                .get_mut(*parent_idx)
+                .expect("parent indices should be validated in the previous step")
+                .add_child(task_idx);
+        }
 
         let mut output_dep_indices: Vec<DataflowDependencyIndex> = Vec::new();
-        for (position, output_type) in task_descriptor.outputs.into_iter().enumerate() {
+        for (position, output_type) in outputs.into_iter().enumerate() {
             let output_dep_idx = self.get_next_dataflow_dep_index();
             let output_dep = DataflowDependency::new(
                 output_dep_idx,
@@ -586,8 +636,9 @@ impl TaskGraph {
 
         self.tasks.push(Task::new(
             task_idx,
-            task_descriptor.tdl_context,
-            task_descriptor.execution_policy,
+            tdl_context,
+            execution_policy,
+            has_only_job_inputs,
             input_dep_indices,
             output_dep_indices,
             parent_indices,
@@ -682,79 +733,91 @@ impl TaskGraph {
         self.cleanup_task.as_ref()
     }
 
-    /// Computes the input data-flow dependencies and parent task indices for a task based on its
-    /// inputs.
+    /// Validates the control-flow dependencies of the task to be inserted, and computes its parent
+    /// tasks.
     ///
-    /// On success, this method also updates the task graph by registering the given task as a child
-    /// of the computed parent tasks. This mutation occurs **after** all inputs have been validated.
-    /// If input validation fails, the task graph remains unchanged.
+    /// The parent tasks are the tasks referenced by `input_sources` and the tasks in `wait_for`,
+    /// sorted in ascending order without duplicates.
     ///
     /// # Returns
     ///
-    /// A tuple on success, containing:
-    ///
-    /// * A vector of input data-flow dependency indices.
-    /// * A vector of parent task indices.
+    /// A vector of parent task indices on success.
     ///
     /// # Errors
     ///
-    /// ## Forwarded from calls
+    /// ## Returned directly
     ///
-    /// * [`Self::validate_and_retrieve_input_dep_indices`]'s errors.
+    /// * [`Error::InvalidTaskWaitFor`] if any entry of `wait_for` doesn't reference an existing
+    ///   task.
+    fn validate_and_compute_parent_indices(
+        &self,
+        input_sources: Option<&[TaskInputOutputIndex]>,
+        wait_for: Vec<TaskIndex>,
+    ) -> Result<Vec<TaskIndex>, Error> {
+        let num_tasks = self.get_num_tasks();
+        if let Some((position, task_idx)) = wait_for
+            .iter()
+            .enumerate()
+            .find(|(_, task_idx)| **task_idx >= num_tasks)
+        {
+            return Err(Error::InvalidTaskWaitFor {
+                position,
+                task_idx: *task_idx,
+            });
+        }
+
+        let mut parent_indices = wait_for;
+        parent_indices.extend(
+            input_sources
+                .unwrap_or_default()
+                .iter()
+                .map(|input_source| input_source.task_idx),
+        );
+        parent_indices.sort_unstable();
+        parent_indices.dedup();
+        Ok(parent_indices)
+    }
+
+    /// Adds each input of the task to be inserted as a destination of the data-flow dependency at
+    /// the same position in `sourced_input_dep_indices`.
     ///
     /// # Panics
     ///
-    /// This method panics to signal internal consistency violations (indicative of a bug in the
-    /// task graph implementation) if:
-    ///
-    /// * The results returned by [`Self::validate_and_retrieve_input_dep_indices`] reference
-    ///   non-existent data-flow dependencies.
-    /// * The referenced data-flow dependencies have no source task.
-    /// * Any computed parent task indices reference non-existent tasks.
-    fn compute_and_update_dependencies_from_inputs(
+    /// Panics if any of `sourced_input_dep_indices` references a non-existent data-flow dependency,
+    /// which indicates a bug in the task graph implementation.
+    fn connect_sourced_inputs(
         &mut self,
         task_idx: TaskIndex,
-        inputs: &[DataTypeDescriptor],
-        input_sources: Option<Vec<TaskInputOutputIndex>>,
-    ) -> Result<(Vec<DataflowDependencyIndex>, Vec<TaskIndex>), Error> {
-        if let Some(input_sources) = input_sources {
-            let input_dep_indices =
-                self.validate_and_retrieve_input_dep_indices(inputs, &input_sources)?;
-            let mut parent_indices = Vec::new();
-            for (position, input_dep_idx) in input_dep_indices.iter().enumerate() {
-                let input_dep = self
-                    .dataflow_deps
-                    .get_mut(*input_dep_idx)
-                    .expect("indices should be validated in the previous step");
-                parent_indices.push(
-                    input_dep
-                        .get_src()
-                        .expect("source should always exist")
-                        .task_idx,
-                );
-                input_dep.add_dst(TaskInputOutputIndex { task_idx, position });
-            }
-            parent_indices.sort_unstable();
-            parent_indices.dedup();
-            for parent_idx in &parent_indices {
-                self.tasks
-                    .get_mut(*parent_idx)
-                    .expect("parent indices should be validated in the previous step")
-                    .add_child(task_idx);
-            }
-            Ok((input_dep_indices, parent_indices))
-        } else {
-            let mut input_dep_indices = Vec::new();
-            for (position, input_type) in inputs.iter().enumerate() {
-                let input_dep_idx = self.get_next_dataflow_dep_index();
-                let mut input_dep =
-                    DataflowDependency::new(input_dep_idx, input_type.clone(), None);
-                input_dep.add_dst(TaskInputOutputIndex { task_idx, position });
-                self.dataflow_deps.push(input_dep);
-                input_dep_indices.push(input_dep_idx);
-            }
-            Ok((input_dep_indices, Vec::new()))
+        sourced_input_dep_indices: &[DataflowDependencyIndex],
+    ) {
+        for (position, input_dep_idx) in sourced_input_dep_indices.iter().enumerate() {
+            self.dataflow_deps
+                .get_mut(*input_dep_idx)
+                .expect("input dep indices should be validated in the previous step")
+                .add_dst(TaskInputOutputIndex { task_idx, position });
         }
+    }
+
+    /// Creates a new data-flow dependency without a source task for each input of the task to be
+    /// inserted.
+    ///
+    /// # Returns
+    ///
+    /// A vector of the created data-flow dependency indices, in the same order as `inputs`.
+    fn create_job_inputs(
+        &mut self,
+        task_idx: TaskIndex,
+        inputs: Vec<DataTypeDescriptor>,
+    ) -> Vec<DataflowDependencyIndex> {
+        let mut input_dep_indices = Vec::new();
+        for (position, input_type) in inputs.into_iter().enumerate() {
+            let input_dep_idx = self.get_next_dataflow_dep_index();
+            let mut input_dep = DataflowDependency::new(input_dep_idx, input_type, None);
+            input_dep.add_dst(TaskInputOutputIndex { task_idx, position });
+            self.dataflow_deps.push(input_dep);
+            input_dep_indices.push(input_dep_idx);
+        }
+        input_dep_indices
     }
 
     /// Validates the given inputs and retrieves their corresponding data-flow dependency indices.
@@ -884,6 +947,17 @@ impl TaskGraph {
                         .collect(),
                 )
             };
+            let wait_for = task
+                .get_parent_indices()
+                .iter()
+                .copied()
+                .filter(|parent_idx| {
+                    !input_sources
+                        .iter()
+                        .flatten()
+                        .any(|input_source| input_source.task_idx == *parent_idx)
+                })
+                .collect();
             let execution_policy = if task.execution_policy == ExecutionPolicy::default() {
                 None
             } else {
@@ -895,6 +969,7 @@ impl TaskGraph {
                 inputs,
                 outputs,
                 input_sources,
+                wait_for,
             };
             sequence.serialize_element(&task_descriptor)?;
         }
@@ -1250,6 +1325,7 @@ mod tests {
                 inputs: vec![int32_type.clone(), float64_type.clone()],
                 outputs: vec![int64_type.clone(), bool_type.clone()],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task_0 insertion should succeed");
 
@@ -1265,6 +1341,7 @@ mod tests {
                 inputs: vec![bytes_type.clone()],
                 outputs: vec![list_int32_type.clone(), bytes_type.clone()],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task_1 insertion should succeed");
 
@@ -1283,6 +1360,7 @@ mod tests {
                     task_idx: 0,
                     position: 0,
                 }]),
+                wait_for: Vec::new(),
             })
             .expect("task_2 insertion should succeed");
 
@@ -1307,6 +1385,7 @@ mod tests {
                         position: 1,
                     },
                 ]),
+                wait_for: Vec::new(),
             })
             .expect("task_3 insertion should succeed");
 
@@ -1331,6 +1410,7 @@ mod tests {
                         position: 0,
                     },
                 ]),
+                wait_for: Vec::new(),
             })
             .expect("task_4 insertion should succeed");
 
@@ -1349,6 +1429,7 @@ mod tests {
                     task_idx: 3,
                     position: 0,
                 }]),
+                wait_for: Vec::new(),
             })
             .expect("task_5 insertion should succeed");
 
@@ -1386,6 +1467,7 @@ mod tests {
                         position: 1,
                     },
                 ]),
+                wait_for: Vec::new(),
             })
             .expect("task_6 insertion should succeed");
 
@@ -1404,6 +1486,7 @@ mod tests {
                     task_idx: 5,
                     position: 1,
                 }]),
+                wait_for: Vec::new(),
             })
             .expect("task_7 insertion should succeed");
 
@@ -1428,6 +1511,7 @@ mod tests {
                         position: 0,
                     },
                 ]),
+                wait_for: Vec::new(),
             })
             .expect("task_8 insertion should succeed");
 
@@ -1443,6 +1527,7 @@ mod tests {
                 inputs: vec![],
                 outputs: vec![],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task_9 insertion should succeed");
 
@@ -2285,6 +2370,7 @@ mod tests {
                 inputs: vec![int32_type.clone()],
                 outputs: vec![float64_type.clone(), bool_type.clone()],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task_0 insertion should succeed");
 
@@ -2309,6 +2395,7 @@ mod tests {
                     position: 1,
                 },
             ]),
+            wait_for: Vec::new(),
         }));
 
         // Attempt to create task_1 with 1 input but 0 input sources (mismatched count)
@@ -2321,6 +2408,7 @@ mod tests {
             inputs: vec![float64_type],
             outputs: vec![int32_type.clone()],
             input_sources: Some(vec![]),
+            wait_for: Vec::new(),
         }));
 
         // Attempt to create task_1 with 0 input but 1 input sources (mismatched count)
@@ -2336,6 +2424,7 @@ mod tests {
                 task_idx: 0,
                 position: 0,
             }]),
+            wait_for: Vec::new(),
         }));
 
         // Verify graph state is unchanged
@@ -2366,6 +2455,7 @@ mod tests {
                 inputs: vec![],
                 outputs: vec![int32_type.clone()],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task_0 insertion should succeed");
 
@@ -2381,6 +2471,7 @@ mod tests {
             inputs: vec![],
             outputs: vec![int32_type],
             input_sources: Some(vec![]),
+            wait_for: Vec::new(),
         }));
     }
 
@@ -2405,6 +2496,7 @@ mod tests {
                 inputs: vec![int32_type.clone()],
                 outputs: vec![float64_type, bool_type],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task_0 insertion should succeed");
 
@@ -2423,6 +2515,7 @@ mod tests {
                 task_idx: 0,
                 position: 0,
             }]),
+            wait_for: Vec::new(),
         }));
     }
 
@@ -2445,6 +2538,7 @@ mod tests {
                 inputs: vec![int32_type.clone()],
                 outputs: vec![float64_type.clone()],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task_0 insertion should succeed");
 
@@ -2463,6 +2557,7 @@ mod tests {
                 task_idx: 5,
                 position: 0,
             }]),
+            wait_for: Vec::new(),
         }));
     }
 
@@ -2486,6 +2581,7 @@ mod tests {
                 inputs: vec![int32_type.clone()],
                 outputs: vec![float64_type.clone(), bool_type],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task_0 insertion should succeed");
 
@@ -2504,6 +2600,7 @@ mod tests {
                 task_idx: 0,
                 position: 2,
             }]),
+            wait_for: Vec::new(),
         }));
     }
 
@@ -2640,6 +2737,7 @@ mod tests {
             inputs: vec![int32_type.clone()],
             outputs: vec![int32_type],
             input_sources: None,
+            wait_for: Vec::new(),
         }));
     }
 
@@ -2665,7 +2763,213 @@ mod tests {
             inputs: vec![int32_type.clone()],
             outputs: vec![int32_type],
             input_sources: None,
+            wait_for: Vec::new(),
         }));
+    }
+
+    #[test]
+    fn insert_task_rejects_wait_for_on_non_existent_tasks_without_changing_the_graph() {
+        let int32_type = DataTypeDescriptor::Value(ValueTypeDescriptor::int32());
+        let mut graph = build_dataflow_chain_graph();
+        let next_task_idx = graph.get_num_tasks();
+
+        for (wait_for, expected_position, expected_task_idx) in [
+            (vec![next_task_idx], 0, next_task_idx),
+            (vec![0, next_task_idx + 1], 1, next_task_idx + 1),
+        ] {
+            for input_sources in [
+                None,
+                Some(vec![TaskInputOutputIndex {
+                    task_idx: 1,
+                    position: 0,
+                }]),
+            ] {
+                let result = graph.insert_task(TaskDescriptor {
+                    inputs: vec![int32_type.clone()],
+                    outputs: vec![int32_type.clone()],
+                    input_sources,
+                    wait_for: wait_for.clone(),
+                    ..new_task_descriptor("fn_3")
+                });
+                assert!(
+                    matches!(
+                        result,
+                        Err(Error::InvalidTaskWaitFor { position, task_idx })
+                            if position == expected_position && task_idx == expected_task_idx
+                    ),
+                    "expected InvalidTaskWaitFor error at position {expected_position} for task \
+                     {expected_task_idx}, got: {result:?}"
+                );
+                assert_eq!(
+                    graph,
+                    build_dataflow_chain_graph(),
+                    "a failed insertion should leave the graph unchanged"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wait_for_on_a_dataflow_parent_adds_no_extra_edge() -> anyhow::Result<()> {
+        let mut graph = build_dataflow_chain_graph();
+        let int32_type = DataTypeDescriptor::Value(ValueTypeDescriptor::int32());
+
+        let task_idx = graph.insert_task(TaskDescriptor {
+            inputs: vec![int32_type.clone()],
+            outputs: vec![int32_type],
+            input_sources: Some(vec![TaskInputOutputIndex {
+                task_idx: 1,
+                position: 0,
+            }]),
+            wait_for: vec![1],
+            ..new_task_descriptor("fn_3")
+        })?;
+
+        let task = graph.get_task(task_idx).expect("task should exist");
+        assert_eq!(task.get_parent_indices(), &[1]);
+        let parent = graph.get_task(1).expect("parent task should exist");
+        assert_eq!(parent.get_child_indices(), &[task_idx]);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_wait_for_entries_add_one_edge_per_parent() -> anyhow::Result<()> {
+        let mut graph = build_dataflow_chain_graph();
+
+        let task_idx = graph.insert_task(TaskDescriptor {
+            wait_for: vec![1, 0, 1, 0],
+            ..new_task_descriptor("fn_3")
+        })?;
+
+        let task = graph.get_task(task_idx).expect("task should exist");
+        assert_eq!(task.get_parent_indices(), &[0, 1]);
+        let first_parent = graph.get_task(0).expect("task 0 should exist");
+        assert_eq!(first_parent.get_child_indices(), &[1, task_idx]);
+        let second_parent = graph.get_task(1).expect("task 1 should exist");
+        assert_eq!(second_parent.get_child_indices(), &[task_idx]);
+        Ok(())
+    }
+
+    #[test]
+    fn input_task_with_wait_for_keeps_its_job_inputs() -> anyhow::Result<()> {
+        let int32_type = DataTypeDescriptor::Value(ValueTypeDescriptor::int32());
+        let bytes_type = DataTypeDescriptor::Value(ValueTypeDescriptor::bytes());
+        let bool_type = DataTypeDescriptor::Value(ValueTypeDescriptor::bool());
+        let mut graph = TaskGraph::default();
+        let first_task_idx = graph.insert_task(TaskDescriptor {
+            inputs: vec![int32_type.clone()],
+            outputs: vec![int32_type],
+            ..new_task_descriptor("fn_1")
+        })?;
+
+        let second_task_idx = graph.insert_task(TaskDescriptor {
+            inputs: vec![bytes_type, bool_type],
+            wait_for: vec![first_task_idx],
+            ..new_task_descriptor("fn_2")
+        })?;
+
+        let second_task = graph
+            .get_task(second_task_idx)
+            .expect("second task should exist");
+        assert!(second_task.is_input_task());
+        assert!(!second_task.is_root_task());
+        assert_eq!(second_task.get_parent_indices(), &[first_task_idx]);
+
+        let first_task = graph
+            .get_task(first_task_idx)
+            .expect("first task should exist");
+        assert_eq!(first_task.get_child_indices(), &[second_task_idx]);
+        let mut expected_input_indices = first_task.get_input_dep_indices().clone();
+        expected_input_indices.extend(second_task.get_input_dep_indices());
+        assert_eq!(graph.get_task_graph_input_indices(), expected_input_indices);
+        for input_dep_idx in second_task.get_input_dep_indices() {
+            assert_eq!(graph.dataflow_deps[*input_dep_idx].get_src(), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn waited_for_leaf_task_is_not_an_output_task() -> anyhow::Result<()> {
+        let int32_type = DataTypeDescriptor::Value(ValueTypeDescriptor::int32());
+        let bool_type = DataTypeDescriptor::Value(ValueTypeDescriptor::bool());
+        let mut graph = TaskGraph::default();
+        let first_task_idx = graph.insert_task(TaskDescriptor {
+            outputs: vec![int32_type],
+            ..new_task_descriptor("fn_1")
+        })?;
+
+        let second_task_idx = graph.insert_task(TaskDescriptor {
+            outputs: vec![bool_type],
+            wait_for: vec![first_task_idx],
+            ..new_task_descriptor("fn_2")
+        })?;
+
+        let first_task = graph
+            .get_task(first_task_idx)
+            .expect("first task should exist");
+        assert!(!first_task.is_output_task());
+        let second_task = graph
+            .get_task(second_task_idx)
+            .expect("second task should exist");
+        assert_eq!(
+            graph.get_task_graph_output_indices(),
+            second_task.get_output_dep_indices().clone()
+        );
+        Ok(())
+    }
+
+    /// # Returns
+    ///
+    /// A descriptor of an input task that calls `task_func` in [`TEST_PACKAGE`], without inputs,
+    /// outputs or control-flow dependencies.
+    fn new_task_descriptor(task_func: &str) -> TaskDescriptor {
+        TaskDescriptor {
+            tdl_context: TdlContext {
+                package: TEST_PACKAGE.to_owned(),
+                task_func: task_func.to_owned(),
+            },
+            execution_policy: None,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            input_sources: None,
+            wait_for: Vec::new(),
+        }
+    }
+
+    /// Builds a task graph with two tasks:
+    ///
+    /// * Task 0 is an input task with an `Int32` input and an `Int32` output.
+    /// * Task 1 has an `Int32` input from task 0's output, and an `Int32` output.
+    ///
+    /// # Returns
+    ///
+    /// The built task graph.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any task insertion fails.
+    fn build_dataflow_chain_graph() -> TaskGraph {
+        let int32_type = DataTypeDescriptor::Value(ValueTypeDescriptor::int32());
+        let mut graph = TaskGraph::default();
+        graph
+            .insert_task(TaskDescriptor {
+                inputs: vec![int32_type.clone()],
+                outputs: vec![int32_type.clone()],
+                ..new_task_descriptor("fn_1")
+            })
+            .expect("task 0 insertion should succeed");
+        graph
+            .insert_task(TaskDescriptor {
+                inputs: vec![int32_type.clone()],
+                outputs: vec![int32_type],
+                input_sources: Some(vec![TaskInputOutputIndex {
+                    task_idx: 0,
+                    position: 0,
+                }]),
+                ..new_task_descriptor("fn_2")
+            })
+            .expect("task 1 insertion should succeed");
+        graph
     }
 
     /// # Type Parameters

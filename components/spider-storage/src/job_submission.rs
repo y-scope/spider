@@ -324,6 +324,7 @@ mod tests {
                 inputs: vec![bytes_type; num_inputs],
                 outputs: vec![],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task insertion should succeed");
         graph

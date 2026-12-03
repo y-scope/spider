@@ -27,6 +27,12 @@ pub enum Error {
     #[error("invalid task inputs: {0}")]
     InvalidTaskInputs(String),
 
+    #[error("invalid task wait-for entry at position {position}: task {task_idx} doesn't exist")]
+    InvalidTaskWaitFor {
+        position: usize,
+        task_idx: TaskIndex,
+    },
+
     #[error("invalid task context: {0}")]
     InvalidTaskContext(String),
 

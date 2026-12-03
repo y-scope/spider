@@ -89,6 +89,7 @@ impl NeuralNetwork {
                 inputs: vec![float64.clone(); NUM_INPUTS],
                 outputs: vec![float64.clone()],
                 input_sources: None,
+                wait_for: Vec::new(),
             })?;
             prev_layer.push(task_idx);
         }
@@ -112,6 +113,7 @@ impl NeuralNetwork {
                     inputs: vec![float64.clone(); NUM_INPUTS],
                     outputs: vec![float64.clone()],
                     input_sources: Some(input_sources),
+                    wait_for: Vec::new(),
                 })?;
                 curr_layer.push(task_idx);
             }

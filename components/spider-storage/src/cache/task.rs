@@ -640,10 +640,10 @@ impl SharedTaskControlBlock {
     ///
     /// ## Returned directly
     ///
-    /// * [`InternalError::TaskGraphCorrupted`] if any of the following happens:
-    ///   * The child TCB is not found in the TCB buffer.
-    ///   * An input or output dependency index is out of range in the dataflow deps buffer.
-    ///   * Any input task has an unset input, or any non-input task has an input set.
+    /// * [`InternalError::TaskGraphCorrupted`] if:
+    ///   * a child TCB is not found in the TCB buffer;
+    ///   * an input or output dependency index is out of range in the dataflow deps buffer; or
+    ///   * any input task has an unset input, or any non-input task has an input set.
     async fn create(
         task: &Task,
         tcb_buffer: &HashMap<TaskIndex, Self>,
@@ -651,7 +651,7 @@ impl SharedTaskControlBlock {
     ) -> Result<Self, InternalError> {
         let index = task.get_index();
         let num_parents = task.get_parent_indices().len();
-        let state = if num_parents == 0 {
+        let state = if task.is_root_task() {
             TaskState::Ready
         } else {
             TaskState::Pending
@@ -1464,6 +1464,7 @@ mod tests {
                 inputs: vec![bytes_type.clone(); num_inputs],
                 outputs: vec![bytes_type; num_outputs],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task insertion should succeed");
 
@@ -1515,6 +1516,7 @@ mod tests {
                 inputs: vec![],
                 outputs: vec![],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task insertion should succeed");
         let job_submission =
@@ -1766,6 +1768,71 @@ mod tests {
         }
         drop(tcb);
         addresses
+    }
+
+    /// # Returns
+    ///
+    /// A descriptor of an input task that calls `task_func` in `test_pkg` with the default
+    /// execution policy, without inputs, outputs or control-flow dependencies.
+    fn new_task_descriptor(task_func: &str) -> TaskDescriptor {
+        TaskDescriptor {
+            tdl_context: TdlContext {
+                package: "test_pkg".to_owned(),
+                task_func: task_func.to_owned(),
+            },
+            execution_policy: Some(ExecutionPolicy::default()),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            input_sources: None,
+            wait_for: Vec::new(),
+        }
+    }
+
+    /// Builds a cache [`TaskGraph`] in which task 2 waits for tasks 0 and 1 without consuming any
+    /// of their outputs. None of the tasks has inputs or outputs.
+    ///
+    /// # Returns
+    ///
+    /// The built cache [`TaskGraph`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the task graph creation fails.
+    async fn build_wait_for_fan_in_task_graph() -> TaskGraph {
+        let mut submitted =
+            SubmittedTaskGraph::new(None, None).expect("empty task graph creation should succeed");
+        for task_func in ["task_a", "task_b"] {
+            submitted
+                .insert_task(new_task_descriptor(task_func))
+                .expect("root task insertion should succeed");
+        }
+        submitted
+            .insert_task(TaskDescriptor {
+                wait_for: vec![0, 1],
+                ..new_task_descriptor("task_c")
+            })
+            .expect("waiting task insertion should succeed");
+        TaskGraph::create(create_validated_submission(
+            submitted,
+            TaskGraphInputBuilder::new().build(),
+        ))
+        .await
+        .expect("cache task graph creation should succeed")
+    }
+
+    /// # Returns
+    ///
+    /// The state of the task at `task_index`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the task doesn't exist.
+    async fn get_task_state(task_graph: &TaskGraph, task_index: TaskIndex) -> TaskState {
+        let shared_tcb = task_graph
+            .get_task_control_block(task_index)
+            .expect("task should exist");
+        let tcb = shared_tcb.inner.lock().await;
+        tcb.base.state.clone()
     }
 
     /// Generates a suite of registration, failure, and termination tests for a TCB type.
@@ -2191,6 +2258,7 @@ mod tests {
                 inputs: vec![bytes_type.clone(); NUM_INPUTS_PER_TASK],
                 outputs: vec![],
                 input_sources: None,
+                wait_for: Vec::new(),
             })?;
         }
 
@@ -2560,5 +2628,79 @@ mod tests {
             .collect();
         assert_eq!(taken_inputs, expected_inputs);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn task_waiting_only_for_other_tasks_becomes_ready_after_its_last_parent_succeeds() {
+        let task_graph = build_wait_for_fan_in_task_graph().await;
+        assert_eq!(task_graph.get_all_ready_task_indices().await, vec![0, 1]);
+
+        let ready = register_verify_and_succeed(&task_graph, 0, &[], |_| vec![]).await;
+        assert_eq!(ready, Vec::<TaskIndex>::new());
+        assert_eq!(get_task_state(&task_graph, 2).await, TaskState::Pending);
+
+        let ready = register_verify_and_succeed(&task_graph, 1, &[], |_| vec![]).await;
+        assert_eq!(ready, vec![2]);
+        assert_eq!(get_task_state(&task_graph, 2).await, TaskState::Ready);
+    }
+
+    #[tokio::test]
+    async fn input_task_waiting_for_another_task_reads_its_job_inputs() -> anyhow::Result<()> {
+        const JOB_INPUTS: [&str; 3] = ["first", "second", "third"];
+
+        let bytes_type = DataTypeDescriptor::Value(ValueTypeDescriptor::bytes());
+        let mut submitted = SubmittedTaskGraph::new(None, None)?;
+        submitted.insert_task(TaskDescriptor {
+            inputs: vec![bytes_type.clone()],
+            ..new_task_descriptor("task_a")
+        })?;
+        submitted.insert_task(TaskDescriptor {
+            inputs: vec![bytes_type; 2],
+            wait_for: vec![0],
+            ..new_task_descriptor("task_b")
+        })?;
+        let mut task_graph_input_builder = TaskGraphInputBuilder::new();
+        for job_input in JOB_INPUTS {
+            task_graph_input_builder.append_task_input(job_input)?;
+        }
+        let task_graph = TaskGraph::create(create_validated_submission(
+            submitted,
+            task_graph_input_builder.build(),
+        ))
+        .await?;
+        assert_eq!(task_graph.get_all_ready_task_indices().await, vec![0]);
+
+        let payloads = JOB_INPUTS
+            .iter()
+            .map(rmp_serde::to_vec)
+            .collect::<Result<Vec<_>, _>>()?;
+        let ready = register_verify_and_succeed(&task_graph, 0, &payloads[..1], |_| vec![]).await;
+        assert_eq!(ready, vec![1]);
+        register_verify_and_succeed(&task_graph, 1, &payloads[1..], |_| vec![]).await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reset_restores_a_task_waiting_only_for_other_tasks_to_pending() {
+        let task_graph = build_wait_for_fan_in_task_graph().await;
+        for task_index in [0, 1] {
+            register_verify_and_succeed(&task_graph, task_index, &[], |_| vec![]).await;
+        }
+        assert_eq!(get_task_state(&task_graph, 2).await, TaskState::Ready);
+
+        for task_index in 0..3 {
+            task_graph
+                .get_task_control_block(task_index)
+                .expect("task should exist")
+                .reset()
+                .await;
+        }
+        assert_eq!(task_graph.get_all_ready_task_indices().await, vec![0, 1]);
+        assert_eq!(get_task_state(&task_graph, 2).await, TaskState::Pending);
+
+        let ready = register_verify_and_succeed(&task_graph, 0, &[], |_| vec![]).await;
+        assert_eq!(ready, Vec::<TaskIndex>::new());
+        let ready = register_verify_and_succeed(&task_graph, 1, &[], |_| vec![]).await;
+        assert_eq!(ready, vec![2]);
     }
 }
