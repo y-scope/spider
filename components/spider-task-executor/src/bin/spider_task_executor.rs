@@ -64,10 +64,10 @@ fn init_tracing() {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`TdlPackageManager::load`]'s return values on failure.
-/// * Forwards [`spider_task_executor::TdlPackage::execute_task`]'s return values on failure.
+/// * [`TdlPackageManager::load`]'s errors.
+/// * [`spider_task_executor::TdlPackage::execute_task`]'s errors.
 fn run_task(
     manager: &mut TdlPackageManager,
     pkg_dir: &Path,
@@ -93,12 +93,13 @@ fn run_task(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`u64::try_from`]'s return values on failure.
-/// * Forwards [`bincode::Options::serialize`]'s return values on failure, except for the original
-///   response exceeding the frame limit.
-/// * Forwards [`rmp_serde::to_vec`]'s return values on failure.
+/// * [`u64::try_from`]'s errors.
+/// * [`bincode::Options::serialize`]'s errors, when serializing the original response, except for
+///   it exceeding the frame limit, or the replacement response that reports
+///   [`ExecutorError::ResponseTooLarge`].
+/// * [`rmp_serde::to_vec`]'s errors.
 fn encode_response(outcome: ExecutorOutcome, elapsed_us: u64) -> Result<Vec<u8>> {
     use bincode::Options;
 

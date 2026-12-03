@@ -67,9 +67,9 @@ impl ValidatedJobSubmission {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::create_bounded`]'s return values on failure.
+    /// * [`Self::create_bounded`]'s errors.
     pub fn create(
         compressed_job_submission: CompressedJobSubmission,
     ) -> Result<Self, JobSubmissionError> {
@@ -88,19 +88,23 @@ impl ValidatedJobSubmission {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`JobSubmissionError::DecompressedTooLarge`] if the task graph and job inputs decompress
-    ///   to more than `max_decompressed_size` bytes.
-    /// * [`JobSubmissionError::TaskGraphDeserialization`] if [`decode_bounded_zstd_bytes`] fails
-    ///   otherwise for the task graph.
-    /// * [`JobSubmissionError::InputsDeserialization`] if:
-    ///   * [`decode_bounded_zstd_bytes`] fails otherwise for the job inputs.
-    ///   * [`TaskGraphInput::from_wire_bytes`] fails.
     /// * [`JobSubmissionError::TaskGraphEmpty`] if the task graph contains no tasks.
     /// * [`JobSubmissionError::TaskGraphInputSizeMismatch`] if the number of positional inputs does
     ///   not match the number of graph inputs.
-    /// * Forwards [`TaskGraph::from_json_bytes`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`decode_bounded_zstd_bytes`]'s errors, mapped into
+    ///   [`JobSubmissionError::DecompressedTooLarge`] if the task graph and job inputs decompress
+    ///   to more than `max_decompressed_size` bytes, and otherwise into
+    ///   [`JobSubmissionError::TaskGraphDeserialization`] for the task graph and
+    ///   [`JobSubmissionError::InputsDeserialization`] for the job inputs.
+    /// * [`TaskGraph::from_json_bytes`]'s errors, which become
+    ///   [`JobSubmissionError::TaskGraphDeserialization`] through `#[from]`.
+    /// * [`TaskGraphInput::from_wire_bytes`]'s errors, as
+    ///   [`JobSubmissionError::InputsDeserialization`].
     ///
     /// # Panics
     ///

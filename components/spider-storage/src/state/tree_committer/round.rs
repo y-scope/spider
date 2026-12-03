@@ -101,15 +101,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TreeStructure::plan_events`]'s return values on failure.
-    /// * Forwards [`PlannedRound::new`]'s return values on failure.
-    /// * Forwards [`PlannedRound::fail_job_with_oversized_payload`]'s return values on failure.
-    /// * Forwards [`TreeStructure::apply_num_active_children`]'s return values on failure.
-    /// * Forwards [`Self::apply_to_cache`]'s return values on failure.
-    /// * Forwards [`Self::insert_registered_children_into_tree`]'s return values on failure.
-    /// * Forwards [`Self::publish`]'s return values on failure.
+    /// * [`TreeStructure::plan_events`]'s errors.
+    /// * [`PlannedRound::new`]'s errors.
+    /// * [`PlannedRound::fail_job_with_oversized_payload`]'s errors.
+    /// * [`TreeStructure::apply_num_active_children`]'s errors.
+    /// * [`Self::apply_to_cache`]'s errors.
+    /// * [`Self::insert_registered_children_into_tree`]'s errors.
+    /// * [`Self::publish`]'s errors.
     pub(super) async fn run_round(
         &mut self,
         in_flight: &mut Vec<Pending>,
@@ -185,9 +185,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SharedJobControlBlock::apply_tree_state`]'s return values on failure.
+    /// * [`SharedJobControlBlock::apply_tree_state`]'s errors.
     ///
     /// # Panics
     ///
@@ -245,15 +245,17 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`CacheError`] converted from [`DbError::CorruptedDbState`] if the number of `child_ids`
+    /// * [`DbError::CorruptedDbState`], as [`CacheError::Internal`], if the number of `child_ids`
     ///   differs from the number of registered children.
-    /// * [`CacheError`] converted from [`InternalError::RegistrationMismatch`] if a registering
-    ///   event carries more children than `child_ids` has left.
-    /// * Forwards [`Self::insert_child_set_into_structure`]'s return values on failure.
-    /// * Forwards [`JobCache::insert_many`](crate::state::JobCache::insert_many)'s return values on
-    ///   failure.
+    /// * [`InternalError::RegistrationMismatch`] if a registering event carries more children than
+    ///   `child_ids` has left.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::insert_child_set_into_structure`]'s errors.
+    /// * [`JobCache::insert_many`](crate::state::JobCache::insert_many)'s errors.
     async fn insert_registered_children_into_tree(
         &mut self,
         round: &mut PlannedRound<'_>,
@@ -300,12 +302,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`CacheError`] converted from [`InternalError::TaskGraphCorrupted`] if a registered child
+    /// * [`InternalError::TaskGraphCorrupted`], as [`CacheError::Internal`], if a registered child
     ///   has no ready task.
-    /// * Forwards [`SharedJobControlBlock::get_ready_task_indices`]'s return values on failure.
-    /// * Forwards [`TreeStructure::insert_children`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`SharedJobControlBlock::get_ready_task_indices`]'s errors.
+    /// * [`TreeStructure::insert_children`]'s errors.
     async fn insert_child_set_into_structure(
         &mut self,
         parent_id: JobId,
@@ -344,11 +349,11 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`InboundQueueSender::send_task_ready`]'s return values on failure.
-    /// * Forwards [`InboundQueueSender::send_commit_ready`]'s return values on failure.
-    /// * Forwards [`InboundQueueSender::send_cleanup_ready`]'s return values on failure.
+    /// * [`InboundQueueSender::send_task_ready`]'s errors.
+    /// * [`InboundQueueSender::send_commit_ready`]'s errors.
+    /// * [`InboundQueueSender::send_cleanup_ready`]'s errors.
     ///
     /// # Panics
     ///

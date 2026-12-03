@@ -43,6 +43,8 @@ pub trait RequestUnpack {
     ///
     /// # Errors
     ///
-    /// Returns a [`UnpackError`] on failure.
+    /// ## Returned directly
+    ///
+    /// * [`UnpackError`] if the request cannot be unpacked into its spider-native form.
     fn unpack(self) -> Result<Self::Unpacked, UnpackError>;
 }

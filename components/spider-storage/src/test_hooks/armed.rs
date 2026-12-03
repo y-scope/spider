@@ -142,7 +142,7 @@ impl TestHooks {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InjectedFault::Stopping`] if a pause ended because the runtime's shutdown was requested.
     /// * [`InjectedFault::Crash`] if a crash fired.
@@ -207,10 +207,10 @@ impl ArmedHook {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`tokio::time::timeout`]'s return values on failure, if the hook has not fired
-    ///   `num_hits` times within `timeout`.
+    /// * [`tokio::time::timeout`]'s errors, if the hook has not fired `num_hits` times within
+    ///   `timeout`.
     pub async fn reached(
         &self,
         num_hits: usize,

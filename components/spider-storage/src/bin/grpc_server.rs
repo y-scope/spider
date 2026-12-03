@@ -71,12 +71,12 @@ fn main() -> ExitCode {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`YamlConfig::from_yaml_file`]'s return values on failure.
-/// * Forwards [`create_runtime`]'s return values on failure.
-/// * Forwards [`TcpListener::bind`]'s return values on failure.
-/// * Forwards [`signal`]'s return values on failure.
+/// * [`YamlConfig::from_yaml_file`]'s errors.
+/// * [`create_runtime`]'s errors.
+/// * [`TcpListener::bind`]'s errors.
+/// * [`signal`]'s errors.
 async fn run() -> Result<ExitCode, Box<dyn Error>> {
     let cli = Cli::parse();
     let server_config = ServerConfig::from_yaml_file(&cli.config).inspect_err(|e| {

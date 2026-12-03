@@ -57,11 +57,14 @@ impl TreeStructure {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::JobChangedTwiceInRound`] if an event would change a job that an earlier
     ///   event of the round changes.
-    /// * Forwards [`RoundPlanner::plan_event`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`RoundPlanner::plan_event`]'s errors.
     pub fn plan_events<'event_lifetime>(
         &self,
         events: impl IntoIterator<Item = &'event_lifetime TreeEvent>,
@@ -88,7 +91,7 @@ impl TreeStructure {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::JobNotFound`] if `parent_id` is not in the tree.
     /// * [`InternalError::JobAlreadyExists`] if a child is in the tree or is given twice.
@@ -116,7 +119,7 @@ impl TreeStructure {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::JobNotFound`] if `job_id` is not in the tree.
     pub fn apply_num_active_children(
@@ -135,7 +138,7 @@ impl TreeStructure {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`Violation::TerminalJobInTree`] if the structure holds a terminal job.
     /// * [`Violation::RootWithParent`] if the root has a parent.

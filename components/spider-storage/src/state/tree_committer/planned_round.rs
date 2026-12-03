@@ -40,7 +40,7 @@ impl<'in_flight_lifetime> PlannedRound<'in_flight_lifetime> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::RoundOutcomeCountMismatch`] if `outcomes` does not have exactly one
     ///   outcome per event of `in_flight`.
@@ -134,9 +134,10 @@ impl<'in_flight_lifetime> PlannedRound<'in_flight_lifetime> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from values
     ///
-    /// * [`CacheError`] converted from `error` if it is none of the errors above.
+    /// * `error`, as [`CacheError::Internal`], if it is none of the errors above, or no event of
+    ///   the round causes it.
     pub(super) fn fail_job_with_oversized_payload(
         mut self,
         error: DbError,
@@ -157,6 +158,8 @@ impl<'in_flight_lifetime> PlannedRound<'in_flight_lifetime> {
                 .find(|event| event.job_id == *parent_id),
             _ => None,
         }) else {
+            // yscope-linter: allow(errors-doc-opaque): `error` is the parameter, which `From` wraps
+            // in `CacheError::Internal`
             return Err(error.into());
         };
         tracing::warn!(

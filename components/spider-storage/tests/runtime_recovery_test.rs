@@ -371,11 +371,11 @@ fn create_runtime_config() -> RuntimeConfig {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`create_runtime`]'s return values on failure.
-/// * Forwards [`register_and_start_job`]'s return values on failure.
-/// * Forwards [`Runtime::stop`]'s return values on failure.
+/// * [`create_runtime`]'s errors.
+/// * [`register_and_start_job`]'s errors.
+/// * [`Runtime::stop`]'s errors.
 async fn restart_after_starting_job(
     config: &RuntimeConfig,
     with_commit: bool,
@@ -408,16 +408,16 @@ async fn restart_after_starting_job(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`restart_after_starting_job`]'s return values on failure.
-/// * Forwards [`ServiceState::resend_ready_tasks`]'s return values on failure.
-/// * Forwards [`ServiceState::poll_ready_tasks`]'s return values on failure.
-/// * Forwards [`run_recovered_regular_task`]'s return values on failure.
-/// * Forwards [`serialized_single_output`]'s return values on failure.
-/// * Forwards [`ServiceState::succeed_task_instance`]'s return values on failure.
-/// * Forwards [`Runtime::stop`]'s return values on failure.
-/// * Forwards [`create_runtime`]'s return values on failure.
+/// * [`restart_after_starting_job`]'s errors.
+/// * [`ServiceState::resend_ready_tasks`]'s errors.
+/// * [`ServiceState::poll_ready_tasks`]'s errors.
+/// * [`run_recovered_regular_task`]'s errors.
+/// * [`serialized_single_output`]'s errors.
+/// * [`ServiceState::succeed_task_instance`]'s errors.
+/// * [`Runtime::stop`]'s errors.
+/// * [`create_runtime`]'s errors.
 async fn restart_after_commit_ready(
     config: &RuntimeConfig,
     with_cleanup: bool,
@@ -469,12 +469,12 @@ async fn restart_after_commit_ready(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`create_runtime`]'s return values on failure.
-/// * Forwards [`register_and_start_job`]'s return values on failure.
-/// * Forwards [`ServiceState::cancel_job`]'s return values on failure.
-/// * Forwards [`Runtime::stop`]'s return values on failure.
+/// * [`create_runtime`]'s errors.
+/// * [`register_and_start_job`]'s errors.
+/// * [`ServiceState::cancel_job`]'s errors.
+/// * [`Runtime::stop`]'s errors.
 async fn restart_after_cleanup_ready(
     config: &RuntimeConfig,
 ) -> anyhow::Result<(
@@ -510,10 +510,10 @@ async fn restart_after_cleanup_ready(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`register_job`]'s return values on failure.
-/// * Forwards [`ServiceState::start_job`]'s return values on failure.
+/// * [`register_job`]'s errors.
+/// * [`ServiceState::start_job`]'s errors.
 async fn register_and_start_job<
     InboundQueueSenderType: spider_storage::inbound_queue::InboundQueueSender,
     DbConnectorType: spider_storage::db::DbStorage,
@@ -542,12 +542,12 @@ async fn register_and_start_job<
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`ServiceState::add_resource_group`]'s return values on failure.
-/// * Forwards [`compress_task_graph`]'s return values on failure.
-/// * Forwards [`compress_job_inputs`]'s return values on failure.
-/// * Forwards [`ServiceState::register_job`]'s return values on failure.
+/// * [`ServiceState::add_resource_group`]'s errors.
+/// * [`compress_task_graph`]'s errors.
+/// * [`compress_job_inputs`]'s errors.
+/// * [`ServiceState::register_job`]'s errors.
 async fn register_job<
     InboundQueueSenderType: spider_storage::inbound_queue::InboundQueueSender,
     DbConnectorType: spider_storage::db::DbStorage,
@@ -585,10 +585,10 @@ async fn register_job<
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`ServiceState::register_execution_manager`]'s return values on failure.
-/// * Forwards [`ServiceState::create_task_instance`]'s return values on failure.
+/// * [`ServiceState::register_execution_manager`]'s errors.
+/// * [`ServiceState::create_task_instance`]'s errors.
 async fn run_recovered_regular_task<
     InboundQueueSenderType: spider_storage::inbound_queue::InboundQueueSender,
     DbConnectorType: spider_storage::db::DbStorage,
@@ -627,13 +627,13 @@ async fn run_recovered_regular_task<
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`ServiceState::poll_ready_tasks`]'s return values on failure.
-/// * Forwards [`run_recovered_regular_task`]'s return values on failure.
-/// * Forwards [`serialized_single_output`]'s return values on failure.
-/// * Forwards [`ServiceState::succeed_task_instance`]'s return values on failure.
-/// * Forwards [`TaskOutputsSerializer::deserialize`]'s return values on failure.
+/// * [`ServiceState::poll_ready_tasks`]'s errors.
+/// * [`run_recovered_regular_task`]'s errors.
+/// * [`serialized_single_output`]'s errors.
+/// * [`ServiceState::succeed_task_instance`]'s errors.
+/// * [`TaskOutputsSerializer::deserialize`]'s errors.
 async fn run_single_task_job_to_succeed<
     InboundQueueSenderType: spider_storage::inbound_queue::InboundQueueSender,
     DbConnectorType: spider_storage::db::DbStorage,
@@ -717,10 +717,10 @@ async fn assert_regular_task_registration_rejected<
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`ServiceState::get_job_state`]'s return values on failure.
-/// * Forwards [`ServiceState::get_job_outputs`]'s return values on failure.
+/// * [`ServiceState::get_job_state`]'s errors.
+/// * [`ServiceState::get_job_outputs`]'s errors.
 async fn assert_job_outputs_on_success<
     InboundQueueSenderType: spider_storage::inbound_queue::InboundQueueSender,
     DbConnectorType: spider_storage::db::DbStorage,
@@ -764,9 +764,9 @@ fn find_entry_for_job<TaskKind>(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`TaskOutputsSerializer::from_tuple`]'s return values on failure.
+/// * [`TaskOutputsSerializer::from_tuple`]'s errors.
 fn serialized_single_output() -> anyhow::Result<Vec<u8>> {
     Ok(TaskOutputsSerializer::from_tuple(&(vec![1u8; 4],))?)
 }

@@ -226,9 +226,9 @@ impl CoreFixture {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`u64::try_from`]'s return values on failure.
+    /// * [`u64::try_from`]'s errors.
     fn seed_backlogged_groups(&mut self, num_groups: usize) -> anyhow::Result<()> {
         for idx in 0..num_groups {
             let raw_id = u64::try_from(idx)?;
@@ -246,10 +246,9 @@ impl CoreFixture {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`super::dispatch_queue::RgDispatchQueueWriter::try_send`]'s return values on
-    ///   failure.
+    /// * [`super::dispatch_queue::RgDispatchQueueWriter::try_send`]'s errors.
     fn preload_queue(&self, rg_id: ResourceGroupId, num_assignments: usize) -> anyhow::Result<()> {
         let writer = self
             .dispatch_queue_registry

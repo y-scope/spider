@@ -42,28 +42,29 @@ impl GrpcSchedulerStorageClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`StorageClientError::Transport`] if tonic cannot create or connect to the endpoint.
+    /// * [`ConnectionPool::connect`]'s errors, as [`StorageClientError::Transport`], if tonic
+    ///   cannot create or connect to the endpoint.
     pub async fn connect(
         endpoint: Endpoint,
         pool_size: NonZeroUsize,
     ) -> Result<Self, StorageClientError> {
-        let inbound_queue = ConnectionPool::connect(endpoint.clone(), pool_size, |channel| {
-            InboundQueueServiceClient::new(channel)
-        })
+        let inbound_queue =
+            ConnectionPool::connect(endpoint.clone(), pool_size, InboundQueueServiceClient::new)
+                .await
+                .map_err(to_transport_error)?;
+        let job_orchestration = ConnectionPool::connect(
+            endpoint.clone(),
+            pool_size,
+            JobOrchestrationServiceClient::new,
+        )
         .await
         .map_err(to_transport_error)?;
-        let job_orchestration = ConnectionPool::connect(endpoint.clone(), pool_size, |channel| {
-            JobOrchestrationServiceClient::new(channel)
-        })
-        .await
-        .map_err(to_transport_error)?;
-        let scheduler_registration = ConnectionPool::connect(endpoint, pool_size, |channel| {
-            SchedulerRegistrationServiceClient::new(channel)
-        })
-        .await
-        .map_err(to_transport_error)?;
+        let scheduler_registration =
+            ConnectionPool::connect(endpoint, pool_size, SchedulerRegistrationServiceClient::new)
+                .await
+                .map_err(to_transport_error)?;
 
         Ok(Self {
             inbound_queue,
@@ -188,9 +189,10 @@ fn inbound_status_to_error(status: &Status) -> StorageClientError {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * [`StorageClientError::InvalidInput`] if either value cannot fit in the protobuf field type.
+/// * [`u64::try_from`]'s errors, as [`StorageClientError::InvalidInput`], if either value cannot
+///   fit in the protobuf field type.
 fn poll_ready_tasks_request(
     max_items: usize,
     wait: Duration,
@@ -242,9 +244,14 @@ fn ready_tasks_to_result(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
-/// * [`StorageClientError::Transport`] if `task` is missing or has an invalid task ID.
+/// * [`StorageClientError::Transport`] if `task` is missing its task ID.
+///
+/// ## Forwarded from calls
+///
+/// * [`TaskId::try_from`]'s errors, as [`StorageClientError::Transport`], if `task` has an invalid
+///   task ID.
 fn ready_task_to_inbound_entry(
     task: storage::ReadyTask,
 ) -> Result<InboundEntry, StorageClientError> {
@@ -268,9 +275,12 @@ fn ready_task_to_inbound_entry(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * [`StorageClientError::Transport`] if the response carries an unrecognized job state.
+/// * [`storage::JobState::try_from`]'s errors, as [`StorageClientError::Transport`], if the
+///   response carries an unrecognized job state.
+/// * [`JobState::try_from`]'s errors, as [`StorageClientError::Transport`], if the response's job
+///   state is unspecified.
 fn job_state_response_to_result(
     response: storage::JobStateResponse,
 ) -> Result<JobState, StorageClientError> {

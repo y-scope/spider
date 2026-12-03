@@ -209,7 +209,7 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`anyhow::Error`] if `job_id` is already registered.
     fn make_job_entry(

@@ -50,7 +50,7 @@ pub trait SchedulerClient: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::Transport`] if the connection was lost or the request timed out.
     /// * [`SchedulerError::Server`] if the scheduler returned an error response.
@@ -70,6 +70,8 @@ pub trait SchedulerClient: Send + Sync {
     /// * `em_id` - The identity of the calling execution manager.
     ///
     /// # Errors
+    ///
+    /// ## Returned directly
     ///
     /// * [`SchedulerError::Transport`] if the connection was lost or the request timed out.
     /// * [`SchedulerError::Server`] if the scheduler returned an error response.

@@ -62,9 +62,9 @@ fn single_task_graph() -> (SubmittedTaskGraph, TaskGraphInput) {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`sqlx::query::QueryScalar::fetch_all`]'s return values on failure.
+/// * [`sqlx::query::QueryScalar::fetch_all`]'s errors.
 async fn job_ids(pool: &MySqlPool) -> Result<Vec<JobId>, sqlx::Error> {
     sqlx::query_scalar("SELECT `id` FROM `jobs` ORDER BY `id`;")
         .fetch_all(pool)

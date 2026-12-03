@@ -139,10 +139,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`LivenessClient::register`]'s return values on failure.
-    /// * Forwards [`ProcessPool::new`]'s return values on failure.
+    /// * [`LivenessClient::register`]'s errors, wrapped in [`RuntimeError::Registration`].
+    /// * [`ProcessPool::new`]'s errors, wrapped in [`RuntimeError::ProcessPool`].
     pub async fn create<LivenessClientType: LivenessClient + Clone + 'static>(
         scheduler_client: SchedulerClientType,
         storage_client: StorageClientType,
@@ -249,9 +249,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::main_loop`]'s return values on failure.
+    /// * [`Self::main_loop`]'s errors.
     pub async fn run(mut self) -> Result<(), RuntimeError> {
         tracing::info!(em_id = ? self.em_id, "Runtime main loop starting.");
         let result = self.main_loop().await;
@@ -329,10 +329,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::register_task_instance`]'s return values on failure.
-    /// * Forwards [`ProcessPool::execute`]'s return values on failure.
+    /// * [`Self::register_task_instance`]'s errors.
+    /// * [`ProcessPool::execute`]'s errors, wrapped in [`RuntimeError::ProcessPool`].
     async fn main_loop(&mut self) -> Result<(), RuntimeError> {
         loop {
             let response = tokio::select! {
@@ -451,7 +451,7 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`RuntimeError::StorageResponse`] if storage client returns an error that cannot be
     ///   handled by the runtime.
@@ -623,11 +623,11 @@ impl Report {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`StorageClient::report_task_success`]'s return values on failure, except
-    ///   [`StorageResponseError::ReportTooLarge`].
-    /// * Forwards [`StorageClient::report_task_failure`]'s return values on failure.
+    /// * [`StorageClient::report_task_success`]'s errors, except
+    ///   [`StorageResponseError::ReportTooLarge`], which it reports as a task failure instead.
+    /// * [`StorageClient::report_task_failure`]'s errors.
     async fn send<StorageClientType: StorageClient>(
         self,
         storage_client: &StorageClientType,
