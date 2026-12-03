@@ -243,6 +243,7 @@ mod tests {
                 inputs: vec![bytes_type.clone()],
                 outputs: vec![bytes_type],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task insertion should succeed");
 
@@ -464,6 +465,7 @@ mod tests {
                 inputs: vec![bytes_type.clone()],
                 outputs: vec![bytes_type],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("task insertion should succeed");
 

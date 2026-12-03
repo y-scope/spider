@@ -188,6 +188,7 @@ pub fn build_flat_task_graph(
                 inputs: vec![bytes_type.clone()],
                 outputs: vec![bytes_type.clone()],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("flat task insertion should succeed");
     }
@@ -267,6 +268,7 @@ pub fn build_neural_net_task_graph() -> (SubmittedTaskGraph, TaskGraphInput) {
                 inputs: vec![bytes_type.clone()],
                 outputs: vec![bytes_type.clone()],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("neural-net layer-0 task insertion should succeed");
     }
@@ -296,6 +298,7 @@ pub fn build_neural_net_task_graph() -> (SubmittedTaskGraph, TaskGraphInput) {
                     inputs: vec![bytes_type.clone(); INPUTS_PER_INNER_LAYER],
                     outputs: vec![bytes_type.clone()],
                     input_sources: Some(input_sources),
+                    wait_for: Vec::new(),
                 })
                 .expect("neural-net task insertion should succeed");
         }

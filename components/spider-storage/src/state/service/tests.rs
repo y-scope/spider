@@ -1000,6 +1000,7 @@ async fn a_report_with_outputs_over_the_limit_fails_the_task_instance() -> anyho
             inputs: vec![bytes_type.clone()],
             outputs: vec![bytes_type],
             input_sources: None,
+            wait_for: Vec::new(),
         })?;
         let job_id = service
             .register_job(
