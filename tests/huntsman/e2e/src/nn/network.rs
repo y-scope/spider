@@ -69,10 +69,10 @@ impl NeuralNetwork {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskGraph::new`]'s return values on failure.
-    /// * Forwards [`TaskGraph::insert_task`]'s return values on failure.
+    /// * [`TaskGraph::new`]'s errors.
+    /// * [`TaskGraph::insert_task`]'s errors.
     pub fn to_task_graph(&self) -> anyhow::Result<TaskGraph> {
         let float64 = DataTypeDescriptor::Value(ValueTypeDescriptor::float64());
         let mut graph = TaskGraph::new(None, None)?;

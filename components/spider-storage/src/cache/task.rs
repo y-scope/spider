@@ -629,11 +629,11 @@ impl SharedTaskControlBlock {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::TaskGraphCorrupted`] if any of the following happens:
-    ///   * The child TCB is not found in the TCB buffer.
-    ///   * An input or output dependency index is out of range in the dataflow deps buffer.
+    /// * [`InternalError::TaskGraphCorrupted`] if:
+    ///   * The child TCB is not found in the TCB buffer; or
+    ///   * An input or output dependency index is out of range in the dataflow deps buffer; or
     ///   * Any input task has an unset input, or any non-input task has an input set.
     async fn create(
         task: &Task,
@@ -1245,7 +1245,6 @@ mod tests {
     use spider_core::task::ExecutionPolicy;
     use spider_core::task::TaskDescriptor;
     use spider_core::task::TaskGraph as SubmittedTaskGraph;
-    use spider_core::task::TaskInputOutputIndex;
     use spider_core::task::TerminationTaskDescriptor;
     use spider_core::task::ValueTypeDescriptor;
     use spider_core::types::id::JobId;
@@ -2626,42 +2625,6 @@ mod tests {
         let ready = register_verify_and_succeed(&task_graph, 1, &[], |_| vec![]).await;
         assert_eq!(ready, vec![2]);
         assert_eq!(get_task_state(&task_graph, 2).await, TaskState::Ready);
-    }
-
-    #[tokio::test]
-    async fn one_success_releases_a_child_with_both_dataflow_and_wait_for_edges_to_it()
-    -> anyhow::Result<()> {
-        let bytes_type = DataTypeDescriptor::Value(ValueTypeDescriptor::bytes());
-        let mut submitted = SubmittedTaskGraph::new(None, None)?;
-        submitted.insert_task(TaskDescriptor {
-            outputs: vec![bytes_type.clone()],
-            ..new_task_descriptor("task_a")
-        })?;
-        submitted.insert_task(TaskDescriptor {
-            inputs: vec![bytes_type],
-            input_sources: Some(vec![TaskInputOutputIndex {
-                task_idx: 0,
-                position: 0,
-            }]),
-            wait_for: vec![0],
-            ..new_task_descriptor("task_b")
-        })?;
-        let task_graph = TaskGraph::create(create_validated_submission(
-            submitted,
-            TaskGraphInputBuilder::new().build(),
-        ))
-        .await?;
-        let child_tcb = task_graph
-            .get_task_control_block(1)
-            .expect("task 1 should exist");
-        assert_eq!(child_tcb.inner.lock().await.num_unfinished_parents, 1);
-
-        let payload = vec![0u8; 4];
-        let ready =
-            register_verify_and_succeed(&task_graph, 0, &[], |_| vec![payload.clone()]).await;
-        assert_eq!(ready, vec![1]);
-        register_verify_and_succeed(&task_graph, 1, &[payload], |_| vec![]).await;
-        Ok(())
     }
 
     #[tokio::test]

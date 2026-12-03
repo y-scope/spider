@@ -231,10 +231,12 @@ mod task_decl {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`TdlError::ExecutionError`] if building the child graph or inputs fails.
-    /// * Forwards [`TaskContext::create_child_job_submission`]'s return values on failure.
+    /// * [`TaskContext::create_child_job_submission`]'s errors.
+    /// * [`spider_core::task::TaskGraph::insert_task`]'s errors, as [`TdlError::ExecutionError`].
+    /// * [`spider_core::types::io::TaskGraphInputBuilder::append_task_input`]'s errors, as
+    ///   [`TdlError::ExecutionError`].
     fn submit_child(ctx: &TaskContext, index: u64) -> Result<(), TdlError> {
         use spider_core::task::DataTypeDescriptor;
         use spider_core::task::TaskDescriptor;
