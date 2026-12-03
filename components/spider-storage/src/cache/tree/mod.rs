@@ -27,8 +27,8 @@ pub use event::TreeEventReply;
 pub use planner::Plan;
 pub use planner::Publication;
 pub use planner::RoundOutcome;
+pub(crate) use recovery::LoadedTree;
 pub(crate) use recovery::RecoveredRow;
-pub(crate) use recovery::RecoveredTree;
 pub use structure::TreeNode;
 pub use structure::TreeStructure;
 #[cfg(any(test, debug_assertions))]

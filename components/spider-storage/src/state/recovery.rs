@@ -7,7 +7,7 @@ use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::tree::EventReceivers;
-use crate::cache::tree::RecoveredTree;
+use crate::cache::tree::LoadedTree;
 use crate::cache::tree::TreeControlBlock;
 use crate::cache::tree::TreeStructure;
 use crate::db::InternalJobOrchestration;
@@ -116,7 +116,7 @@ pub(super) async fn recover_trees<
 > {
     let contexts = db.get_recoverable_jobs().await?;
     let mut recovered_trees = Vec::new();
-    for tree in RecoveredTree::group(contexts) {
+    for tree in LoadedTree::group(contexts) {
         recovered_trees.push(
             recover_tree(
                 tree,
@@ -131,9 +131,9 @@ pub(super) async fn recover_trees<
     Ok(recovered_trees)
 }
 
-/// Recovers `tree`, whose rows carry the contexts of their loaded jobs:
+/// Recovers `tree` from the contexts of its loaded jobs:
 ///
-/// 1. Rebuilds the tree's structure from its rows (see [`RecoveredTree::rebuild_structure`]).
+/// 1. Rebuilds the tree's structure (see [`LoadedTree::rebuild_structure`]).
 /// 2. Recovers the control block of each loaded job, under the job's parent at its depth in the
 ///    structure (see [`TreeStructure::depth`]), with its job-level events going to a new control
 ///    block of the tree.
@@ -158,7 +158,7 @@ async fn recover_tree<
     InboundQueueSenderType: InboundQueueSender,
     TaskInstancePoolConnectorType: TaskInstancePoolConnector,
 >(
-    tree: RecoveredTree,
+    tree: LoadedTree,
     shutdown_handle: &ShutdownHandle,
     inbound_queue_sender: &InboundQueueSenderType,
     task_instance_pool_connector: &TaskInstancePoolConnectorType,
@@ -167,10 +167,9 @@ async fn recover_tree<
     RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
     StorageServerError,
 > {
-    let root_id = tree.root_id();
     let structure = tree.rebuild_structure();
+    let (root_id, contexts) = tree.into_parts();
     let (tree_control_block, receivers) = TreeControlBlock::new(shutdown_handle.clone());
-    let contexts = tree.into_contexts();
     let mut jcbs = Vec::with_capacity(contexts.len());
     for context in contexts {
         let (job_id, state, parent_id) = (

@@ -1,4 +1,4 @@
-//! The rows of job trees loaded at startup, and the rebuild of the trees' structures.
+//! The jobs of job trees loaded at startup, and the rebuild of the trees' structures.
 
 use std::collections::BTreeMap;
 
@@ -18,15 +18,6 @@ pub struct RecoveredRow {
     pub(super) has_cleanup: bool,
 }
 
-impl RecoveredRow {
-    /// # Returns
-    ///
-    /// The ID of the root of the row's tree: the row's root, or the row's own ID if it has none.
-    fn tree_id(&self) -> JobId {
-        self.lineage.map_or(self.id, |lineage| lineage.root_id)
-    }
-}
-
 impl From<&RecoverableJobContext> for RecoveredRow {
     fn from(context: &RecoverableJobContext) -> Self {
         let task_graph = context.submission().task_graph();
@@ -40,82 +31,61 @@ impl From<&RecoverableJobContext> for RecoveredRow {
     }
 }
 
-/// The loaded rows of one job tree, each with the context of its job.
-pub struct RecoveredTree {
+/// The loaded jobs of one job tree.
+pub struct LoadedTree {
     root_id: JobId,
-    jobs: Vec<RecoveredJob>,
+    contexts: Vec<RecoverableJobContext>,
 }
 
-impl RecoveredTree {
-    /// Groups the jobs of `contexts` into trees, each job with its row built from its context, by
-    /// the root of each row's tree: the row's root, or the row's own ID if it has none. A tree's
-    /// root row is absent if the root is terminal.
+impl LoadedTree {
+    /// Groups `contexts` by the root of each job's tree: the lineage's root, or the job's own ID if
+    /// it has no lineage. A tree's root job is absent if the root is terminal.
     ///
     /// # Returns
     ///
-    /// The trees, by ascending root ID, each with its rows by ascending ID.
+    /// The trees, by ascending root ID, each with its contexts by ascending ID.
     #[must_use]
-    pub fn group(contexts: Vec<RecoverableJobContext>) -> Vec<Self> {
-        let mut jobs: Vec<RecoveredJob> = contexts
-            .into_iter()
-            .map(|context| RecoveredJob {
-                row: RecoveredRow::from(&context),
-                context,
-            })
-            .collect();
-        jobs.sort_unstable_by_key(|job| job.row.id.get());
-        let mut jobs_by_tree: BTreeMap<u64, Vec<RecoveredJob>> = BTreeMap::new();
-        for job in jobs {
-            jobs_by_tree
-                .entry(job.row.tree_id().get())
+    pub(crate) fn group(mut contexts: Vec<RecoverableJobContext>) -> Vec<Self> {
+        contexts.sort_unstable_by_key(|context| context.id().get());
+        let mut contexts_by_root: BTreeMap<u64, Vec<RecoverableJobContext>> = BTreeMap::new();
+        for context in contexts {
+            let root_id = context
+                .lineage()
+                .map_or_else(|| context.id(), |lineage| lineage.root_id);
+            contexts_by_root
+                .entry(root_id.get())
                 .or_default()
-                .push(job);
+                .push(context);
         }
-        jobs_by_tree
+        contexts_by_root
             .into_iter()
-            .map(|(root_id, jobs)| Self {
+            .map(|(root_id, contexts)| Self {
                 root_id: JobId::from(root_id),
-                jobs,
+                contexts,
             })
             .collect()
     }
 
     /// # Returns
     ///
-    /// The ID of the tree's root.
+    /// The structure of the tree, rebuilt from the rows of its jobs (see
+    /// [`TreeStructure::from_rows`]).
     #[must_use]
-    pub const fn root_id(&self) -> JobId {
-        self.root_id
+    pub(crate) fn rebuild_structure(&self) -> TreeStructure {
+        let rows: Vec<RecoveredRow> = self.contexts.iter().map(RecoveredRow::from).collect();
+        TreeStructure::from_rows(self.root_id, rows.iter())
     }
 
     /// # Returns
     ///
-    /// The structure of the tree, rebuilt from its rows (see [`TreeStructure::from_rows`]).
-    #[must_use]
-    pub fn rebuild_structure(&self) -> TreeStructure {
-        TreeStructure::from_rows(self.root_id, self.rows())
-    }
-
-    /// # Returns
+    /// A tuple containing:
     ///
-    /// The contexts of the tree's jobs, in the order of the rows.
+    /// * The ID of the tree's root.
+    /// * The contexts of the tree's jobs, by ascending ID.
     #[must_use]
-    pub fn into_contexts(self) -> Vec<RecoverableJobContext> {
-        self.jobs.into_iter().map(|job| job.context).collect()
+    pub(crate) fn into_parts(self) -> (JobId, Vec<RecoverableJobContext>) {
+        (self.root_id, self.contexts)
     }
-
-    /// # Returns
-    ///
-    /// An iterator over the tree's rows, by ascending ID.
-    fn rows(&self) -> impl Iterator<Item = &RecoveredRow> + Clone {
-        self.jobs.iter().map(|job| &job.row)
-    }
-}
-
-/// A loaded job, with its row built from its context.
-struct RecoveredJob {
-    row: RecoveredRow,
-    context: RecoverableJobContext,
 }
 
 #[cfg(test)]
@@ -123,13 +93,13 @@ mod tests {
     use spider_core::job::JobState;
     use spider_core::types::id::JobId;
 
-    use crate::cache::tree::RecoveredTree;
+    use crate::cache::tree::LoadedTree;
     use crate::cache::tree::test_utils::context;
     use crate::cache::tree::test_utils::lineage;
     use crate::db::RecoverableJobContext;
 
     #[test]
-    fn rows_are_grouped_by_the_root_of_their_tree_in_ascending_id_order() {
+    fn jobs_are_grouped_by_the_root_of_their_tree_in_ascending_id_order() {
         let contexts = vec![
             context(3, Some(lineage(2, 1)), JobState::Running),
             context(7, Some(lineage(6, 5)), JobState::Running),
@@ -137,17 +107,14 @@ mod tests {
             context(2, Some(lineage(1, 1)), JobState::BlockingOnChildren),
             context(1, None, JobState::BlockingOnChildren),
         ];
-        let groups: Vec<(JobId, Vec<JobId>, Vec<JobId>)> = RecoveredTree::group(contexts)
+        let groups: Vec<(JobId, Vec<JobId>)> = LoadedTree::group(contexts)
             .into_iter()
             .map(|tree| {
-                let root_id = tree.root_id();
-                let row_ids = tree.rows().map(|row| row.id).collect();
-                let context_ids = tree
-                    .into_contexts()
-                    .iter()
-                    .map(RecoverableJobContext::id)
-                    .collect();
-                (root_id, row_ids, context_ids)
+                let (root_id, contexts) = tree.into_parts();
+                (
+                    root_id,
+                    contexts.iter().map(RecoverableJobContext::id).collect(),
+                )
             })
             .collect();
         let job_ids =
@@ -155,9 +122,9 @@ mod tests {
         assert_eq!(
             groups,
             [
-                (JobId::from(1), job_ids(&[1, 2, 3]), job_ids(&[1, 2, 3])),
-                (JobId::from(4), job_ids(&[4]), job_ids(&[4])),
-                (JobId::from(5), job_ids(&[7]), job_ids(&[7])),
+                (JobId::from(1), job_ids(&[1, 2, 3])),
+                (JobId::from(4), job_ids(&[4])),
+                (JobId::from(5), job_ids(&[7])),
             ]
         );
     }
