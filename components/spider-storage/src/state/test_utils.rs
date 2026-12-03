@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::net::IpAddr;
@@ -42,6 +43,7 @@ use crate::cache::task::SharedTaskControlBlock;
 use crate::cache::task::SharedTerminationTaskControlBlock;
 use crate::cache::tree::EventReceivers;
 use crate::cache::tree::TreeControlBlock;
+use crate::db::ChildStateCount;
 use crate::db::DbError;
 use crate::db::DbStorage;
 use crate::db::ExecutionManagerLivenessManagement;
@@ -304,6 +306,32 @@ impl InternalJobOrchestration for MockDbConnector {
 
     async fn get_recoverable_jobs(&self) -> Result<Vec<RecoverableJobContext>, DbError> {
         Ok(Vec::new())
+    }
+
+    async fn count_children_by_state(
+        &self,
+        parent_ids: &[JobId],
+    ) -> Result<HashMap<JobId, Vec<ChildStateCount>>, DbError> {
+        let mut child_state_counts: HashMap<JobId, Vec<ChildStateCount>> = HashMap::new();
+        for entry in self.parents.iter() {
+            let (child_id, parent_id) = (*entry.key(), *entry.value());
+            if !parent_ids.contains(&parent_id) {
+                continue;
+            }
+            let state = *self
+                .states
+                .get(&child_id)
+                .expect("every inserted child job should have a state");
+            let counts = child_state_counts.entry(parent_id).or_default();
+            match counts.iter_mut().find(|count| count.state == state) {
+                Some(count) => count.num_children += 1,
+                None => counts.push(ChildStateCount {
+                    state,
+                    num_children: 1,
+                }),
+            }
+        }
+        Ok(child_state_counts)
     }
 }
 

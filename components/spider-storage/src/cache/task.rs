@@ -190,8 +190,8 @@ impl TaskGraph {
     /// The task graph with task outputs, the commit task, and the cleanup task (if any) recovered,
     /// while the underlying task graph is initialized to empty.
     pub(super) fn recover_from_commit_ready(
-        commit_task_descriptor: &TerminationTaskDescriptor,
-        cleanup_task_descriptor: Option<&TerminationTaskDescriptor>,
+        commit_task_descriptor: TerminationTaskDescriptor,
+        cleanup_task_descriptor: Option<TerminationTaskDescriptor>,
         outputs: Vec<TaskOutput>,
     ) -> Self {
         let outputs = outputs
@@ -215,7 +215,7 @@ impl TaskGraph {
     /// The task graph with the cleanup task recovered, while the underlying task graph and the
     /// outputs are initialized to empty.
     pub(super) fn recover_from_cleanup_ready(
-        cleanup_task_descriptor: &TerminationTaskDescriptor,
+        cleanup_task_descriptor: TerminationTaskDescriptor,
     ) -> Self {
         Self {
             tasks: vec![],
@@ -306,10 +306,12 @@ impl TaskGraph {
 
         let commit_task = submitted_task_graph
             .get_commit_task_descriptor()
+            .cloned()
             .map(SharedTerminationTaskControlBlock::create);
 
         let cleanup_task = submitted_task_graph
             .get_cleanup_task_descriptor()
+            .cloned()
             .map(SharedTerminationTaskControlBlock::create);
 
         Ok(Self {
@@ -839,15 +841,14 @@ impl SharedTerminationTaskControlBlock {
     /// # Returns
     ///
     /// A newly created instance of [`SharedTerminationTaskControlBlock`] on success.
-    fn create(termination_task_descriptor: &TerminationTaskDescriptor) -> Self {
+    fn create(termination_task_descriptor: TerminationTaskDescriptor) -> Self {
         let execution_policy = termination_task_descriptor
             .execution_policy
-            .clone()
             .unwrap_or_default();
         let tcb = TerminationTaskControlBlock {
             base: TaskControlBlockBase {
                 state: TaskState::Ready,
-                tdl_context: termination_task_descriptor.tdl_context.clone(),
+                tdl_context: termination_task_descriptor.tdl_context,
                 instance_pool: InstancePool::create(execution_policy.max_num_instances as usize),
                 retry_counter: RetryCounter::new(execution_policy.max_num_retry as usize),
                 timeout_policy: execution_policy.timeout_policy,

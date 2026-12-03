@@ -36,6 +36,7 @@ use crate::cache::tree::TreeEventKind;
 use crate::cache::tree::TreeEventOutcome;
 use crate::cache::tree::TreeNode;
 use crate::db::RecoverableJobContext;
+use crate::db::RecoverableJobState;
 use crate::inbound_queue::InboundQueueSender;
 use crate::job_submission::ValidatedJobSubmission;
 use crate::limits::MAX_DEPTH;
@@ -175,11 +176,7 @@ impl<
     ///
     /// Returns an error if:
     ///
-    /// * [`InternalError::UnexpectedJobState`] if `state` is not recoverable.
-    /// * [`InternalError::InvalidRecoverableJobContext`] if:
-    ///   * A commit-ready job doesn't have a commit task specified.
-    ///   * A commit-ready job doesn't have outputs ready.
-    ///   * A cleanup-ready job doesn't have a cleanup task specified.
+    /// * [`InternalError::UnrecoverableChildJob`] if the job is a child.
     /// * Forwards [`TaskGraph::create`]'s return values on failure.
     pub async fn recover(
         recoverable_job_context: RecoverableJobContext,
@@ -188,60 +185,39 @@ impl<
         hooks: TestHooks,
         tree: TreeControlBlock,
     ) -> Result<Self, CacheError> {
-        let RecoverableJobContext {
-            id,
-            resource_group_id,
-            state,
-            submission,
-            outputs,
-        } = recoverable_job_context;
+        let (id, resource_group_id, recoverable_state, submission, lineage) =
+            recoverable_job_context.into_parts();
+        if let Some(lineage) = lineage {
+            return Err(InternalError::UnrecoverableChildJob {
+                job_id: id,
+                lineage,
+            }
+            .into());
+        }
 
-        let (num_incomplete_tasks, task_graph) = match state {
-            JobState::Ready | JobState::Running => {
+        let state = recoverable_state.job_state();
+        let (num_incomplete_tasks, task_graph) = match recoverable_state {
+            RecoverableJobState::Ready | RecoverableJobState::Running => {
                 let num_tasks = submission.task_graph().get_num_tasks();
                 let task_graph = TaskGraph::create(submission).await?;
                 (num_tasks, task_graph)
             }
-            JobState::CommitReady => {
-                let Some(commit_task_descriptor) =
-                    submission.task_graph().get_commit_task_descriptor()
-                else {
-                    return Err(InternalError::InvalidRecoverableJobContext(String::from(
-                        "commit-ready job doesn't have a commit task specified",
-                    ))
-                    .into());
-                };
-                let Some(outputs) = outputs else {
-                    return Err(InternalError::InvalidRecoverableJobContext(String::from(
-                        "commit-ready job doesn't have outputs ready",
-                    ))
-                    .into());
-                };
+            RecoverableJobState::CommitReady {
+                commit_task,
+                outputs,
+            } => {
                 let task_graph = TaskGraph::recover_from_commit_ready(
-                    commit_task_descriptor,
-                    submission.task_graph().get_cleanup_task_descriptor(),
+                    commit_task,
+                    submission
+                        .task_graph()
+                        .get_cleanup_task_descriptor()
+                        .cloned(),
                     outputs,
                 );
                 (0, task_graph)
             }
-            JobState::CleanupReady => {
-                let Some(cleanup_task_descriptor) =
-                    submission.task_graph().get_cleanup_task_descriptor()
-                else {
-                    return Err(InternalError::InvalidRecoverableJobContext(String::from(
-                        "cleanup-ready job doesn't have a cleanup task specified",
-                    ))
-                    .into());
-                };
-                let task_graph = TaskGraph::recover_from_cleanup_ready(cleanup_task_descriptor);
-                (0, task_graph)
-            }
-            other => {
-                return Err(InternalError::UnexpectedJobState {
-                    current: other,
-                    expected: JobState::Running,
-                }
-                .into());
+            RecoverableJobState::CleanupReady { cleanup_task } => {
+                (0, TaskGraph::recover_from_cleanup_ready(cleanup_task))
             }
         };
 
@@ -1543,11 +1519,16 @@ mod tests {
     use spider_core::job::JobState;
     use spider_core::task::ExecutionPolicy;
     use spider_core::types::id::JobId;
+    use spider_utils::shutdown::ShutdownHandle;
 
     use super::*;
     use crate::cache::error::CacheError;
     use crate::cache::error::InternalError;
     use crate::cache::tree::ChildJobUsage;
+    use crate::db::JobLineage;
+    use crate::job_submission::create_validated_submission;
+    use crate::state::test_utils::MockInboundQueueSender;
+    use crate::state::test_utils::MockTaskInstancePoolConnector;
     use crate::state::test_utils::TestJcb;
     use crate::state::test_utils::create_test_checked_success_report;
     use crate::state::test_utils::create_test_child_submission;
@@ -1557,6 +1538,8 @@ mod tests {
     use crate::state::test_utils::create_test_jcb_with_independent_tasks;
     use crate::state::test_utils::create_test_prepared_child;
     use crate::state::test_utils::create_test_prepared_child_from_submission;
+    use crate::state::test_utils::create_test_task_graph;
+    use crate::state::test_utils::create_test_task_graph_input;
     use crate::state::test_utils::is_pending;
     #[cfg(feature = "test-hooks")]
     use crate::test_hooks::HookAction;
@@ -2153,6 +2136,44 @@ mod tests {
             );
             drop(execution_state);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recover_rejects_a_child_job() -> anyhow::Result<()> {
+        const PARENT_ID: JobId = JobId::from(2);
+        const CHILD_ID: JobId = JobId::from(3);
+
+        let context = RecoverableJobContext::create(
+            CHILD_ID,
+            ResourceGroupId::random(),
+            JobState::Running,
+            create_validated_submission(create_test_task_graph(), create_test_task_graph_input()),
+            None,
+            Some(JobLineage {
+                parent_id: PARENT_ID,
+                root_id: JOB_ID,
+            }),
+        )?;
+        let (tree, _receivers) = TreeControlBlock::new(ShutdownHandle::new());
+        let error = SharedJobControlBlock::recover(
+            context,
+            MockInboundQueueSender,
+            MockTaskInstancePoolConnector,
+            TestHooks::default(),
+            tree,
+        )
+        .await
+        .err();
+        assert!(
+            matches!(
+                &error,
+                Some(CacheError::Internal(InternalError::UnrecoverableChildJob { job_id, lineage }))
+                    if *job_id == CHILD_ID
+                        && *lineage == JobLineage { parent_id: PARENT_ID, root_id: JOB_ID }
+            ),
+            "got {error:?}"
+        );
         Ok(())
     }
 

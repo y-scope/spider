@@ -251,8 +251,10 @@ pub async fn create_runtime_with_hooks(
 
 const STOP_BACKGROUND_TASKS_TIMEOUT_SEC: u64 = 30;
 
-/// Recovers every recoverable job from the database as the root of its own one-job tree, with
+/// Recovers every recoverable root job from the database as the root of its own one-job tree, with
 /// `hooks` as their test hooks.
+///
+/// A recoverable child job fails the recovery.
 ///
 /// # Type Parameters
 ///
@@ -289,8 +291,8 @@ async fn recover_trees<
 > {
     let mut recovered_trees = Vec::new();
     for recoverable_job in db.get_recoverable_jobs().await? {
-        let id = recoverable_job.id;
-        let state = recoverable_job.state;
+        let id = recoverable_job.id();
+        let state = recoverable_job.state().job_state();
         let (tree, receivers) = TreeControlBlock::new(shutdown_handle.clone());
         let jcb = SharedJobControlBlock::recover(
             recoverable_job,
