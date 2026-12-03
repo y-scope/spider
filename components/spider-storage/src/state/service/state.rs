@@ -1065,7 +1065,7 @@ impl<
     ///
     /// Returns an error if:
     ///
-    /// * Forwards [`Self::insert_recovered_tree`]'s return values on failure.
+    /// * Forwards [`Self::recover_job_tree`]'s return values on failure.
     pub(in crate::state) async fn recover(
         params: ServiceStateParams<
             InboundQueueSenderType,
@@ -1078,7 +1078,7 @@ impl<
     ) -> Result<Self, StorageServerError> {
         let service_state = Self::new(params);
         for tree in recovered_trees {
-            service_state.insert_recovered_tree(tree).await?;
+            service_state.recover_job_tree(tree).await?;
         }
         Ok(service_state)
     }
@@ -1111,7 +1111,7 @@ impl<
     /// Returns an error if:
     ///
     /// * Forwards [`JobCache::insert_many`]'s return values on failure.
-    async fn insert_recovered_tree(
+    async fn recover_job_tree(
         &self,
         tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
     ) -> Result<(), StorageServerError> {
