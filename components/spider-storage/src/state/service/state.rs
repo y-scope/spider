@@ -1089,9 +1089,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::recover_job_tree`]'s return values on failure.
+    /// * [`Self::recover_job_tree`]'s errors.
     pub(in crate::state) async fn recover(
         params: ServiceStateParams<
             InboundQueueSenderType,
@@ -1137,9 +1137,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobCache::insert_many`]'s return values on failure.
+    /// * [`JobCache::insert_many`]'s errors, as [`CacheError`].
     async fn recover_job_tree(
         &self,
         tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,

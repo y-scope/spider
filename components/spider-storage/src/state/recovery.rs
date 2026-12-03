@@ -99,12 +99,18 @@ impl<
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`CacheError::ServiceStopping`] if the task recovering a tree is cancelled.
 /// * [`InternalError::TreeRecoveryPanicked`] if the task recovering a tree panics.
-/// * Forwards [`InternalJobOrchestration::get_recoverable_jobs`]'s return values on failure.
-/// * Forwards [`recover_tree`]'s return values on failure.
+///
+/// ## Forwarded from calls
+///
+/// * [`InternalJobOrchestration::get_recoverable_jobs`]'s errors.
+///
+/// ## Forwarded from values
+///
+/// * The errors of the tasks recovering the trees, which are [`recover_tree`]'s errors.
 pub(super) async fn recover_trees<
     InboundQueueSenderType: InboundQueueSender + 'static,
     DbConnectorType: InternalJobOrchestration,
@@ -132,6 +138,8 @@ pub(super) async fn recover_trees<
     }
     let mut recovered_trees = Vec::with_capacity(tree_recoveries.len());
     while let Some(join_result) = tree_recoveries.join_next().await {
+        // yscope-linter: allow(errors-doc-opaque): each task's result carries `recover_tree`'s
+        // errors, documented under `Forwarded from values`
         recovered_trees.push(join_result.map_err(recovery_join_error_to_cache_error)??);
     }
     recovered_trees.sort_unstable_by_key(|tree| tree.root_id().get());
@@ -155,10 +163,10 @@ pub(super) async fn recover_trees<
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * [`InternalError::JobRecoveryFailure`] if [`SharedJobControlBlock::recover`] fails to recover a
-///   job's control block.
+/// * [`SharedJobControlBlock::recover`]'s errors, as [`CacheError::Internal`], wrapped in
+///   [`InternalError::JobRecoveryFailure`].
 async fn recover_tree<
     InboundQueueSenderType: InboundQueueSender,
     TaskInstancePoolConnectorType: TaskInstancePoolConnector,

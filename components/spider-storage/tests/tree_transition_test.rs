@@ -639,9 +639,9 @@ async fn register_jobs(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`InternalJobOrchestration::get_recoverable_jobs`]'s return values on failure.
+/// * [`InternalJobOrchestration::get_recoverable_jobs`]'s errors.
 async fn recoverable_jobs(
     storage: &MariaDbStorageConnector,
 ) -> Result<Vec<(JobId, JobState, Option<JobLineage>, u32)>, DbError> {
