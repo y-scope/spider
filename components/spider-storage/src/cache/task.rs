@@ -449,23 +449,6 @@ impl SharedTaskControlBlock {
         tcb.base.force_remove_task_instance(instance_id)
     }
 
-    /// Resets the task control block to the initial state.
-    pub async fn reset(&self) {
-        let mut tcb = self.inner.lock().await;
-        tcb.base.instance_pool.reset();
-        tcb.base.retry_counter.reset();
-        tcb.num_unfinished_parents = tcb.num_parents;
-        tcb.base.state = if tcb.num_parents == 0 {
-            TaskState::Ready
-        } else {
-            TaskState::Pending
-        };
-        for output_writer in &tcb.outputs {
-            *output_writer.write().await = None;
-        }
-        tcb.prepared_children.clear();
-    }
-
     /// Marks the TCB state cancelled.
     pub async fn cancel_non_terminal(&self) {
         let mut tcb = self.inner.lock().await;
@@ -710,7 +693,6 @@ impl SharedTaskControlBlock {
                 retry_counter,
                 timeout_policy,
             },
-            num_parents,
             num_unfinished_parents: num_parents,
             children,
             inputs: input_readers,
@@ -918,15 +900,10 @@ impl InstancePool {
     fn is_empty(&self) -> bool {
         self.instance_ids.is_empty()
     }
-
-    fn reset(&mut self) {
-        self.instance_ids.clear();
-    }
 }
 
 /// A counter for tracking the number of retries left for a task.
 struct RetryCounter {
-    max_num_retries_allowed: usize,
     retry_count: usize,
 }
 
@@ -938,7 +915,6 @@ impl RetryCounter {
     /// A newly created instance of [`RetryCounter`].
     const fn new(max_num_retries_allowed: usize) -> Self {
         Self {
-            max_num_retries_allowed,
             retry_count: max_num_retries_allowed,
         }
     }
@@ -956,10 +932,6 @@ impl RetryCounter {
         let num_retries_left = self.retry_count;
         self.retry_count -= 1;
         num_retries_left
-    }
-
-    const fn reset(&mut self) {
-        self.retry_count = self.max_num_retries_allowed;
     }
 }
 
@@ -1164,7 +1136,6 @@ impl TaskControlBlockBase {
 /// to ensure that concurrent operations on the same task are properly serialized.
 struct TaskControlBlock {
     base: TaskControlBlockBase,
-    num_parents: usize,
     num_unfinished_parents: usize,
     children: Vec<SharedTaskControlBlock>,
     inputs: Vec<InputReader>,
@@ -2005,6 +1976,63 @@ mod tests {
                     .expect("task 0 should exist")
             },
             succeed(tcb, id) => succeed_instance(tcb, id, vec![vec![0u8; 4]]).await,
+        }
+
+        #[tokio::test]
+        async fn a_task_admits_one_success() -> anyhow::Result<()> {
+            let task_graph = build_task_graph_with_single_tcb(1, 0, 1, 1).await;
+            let tcb = task_graph
+                .get_task_control_block(0)
+                .expect("task 0 should exist");
+
+            // A success report for an instance that was never registered is rejected.
+            let result = succeed_instance(&tcb, next_instance_id(), vec![vec![0u8; 4]]).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(CacheError::StaleState(
+                        StaleStateError::InvalidTaskInstanceId
+                    ))
+                ),
+                "a success report for an unknown instance should return `InvalidTaskInstanceId`, \
+                 got: {result:?}"
+            );
+
+            // The task's instance succeeds, and the task becomes terminal.
+            let instance_id = next_instance_id();
+            tcb.register_task_instance(instance_id).await?;
+            succeed_instance(&tcb, instance_id, vec![vec![0u8; 4]]).await?;
+            assert!(
+                tcb.is_terminal().await,
+                "the task should be terminal after its instance succeeded"
+            );
+
+            // A second success report for the same task is rejected, and the task stays terminal.
+            let result = succeed_instance(&tcb, instance_id, vec![vec![0u8; 4]]).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(CacheError::StaleState(
+                        StaleStateError::InvalidTaskInstanceId
+                    ))
+                ),
+                "a second success report should return `InvalidTaskInstanceId`, got: {result:?}"
+            );
+
+            // A terminal task accepts no new instance.
+            let result = tcb.register_task_instance(next_instance_id()).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(CacheError::StaleState(
+                        StaleStateError::TaskAlreadyTerminated(_)
+                    ))
+                ),
+                "a registration on a terminal task should return `TaskAlreadyTerminated`, got: \
+                 {result:?}"
+            );
+
+            Ok(())
         }
     }
 

@@ -11,6 +11,7 @@ includes:
   lint: "taskfiles/lint.yaml"
   test: "taskfiles/test.yaml"
   utils: "tools/yscope-dev-utils/exports/taskfiles/utils/utils.yaml"
+  verus: "taskfiles/verus.yaml"
 
 vars:
   G_BUILD_DIR: "{{.ROOT_DIR}}/build"

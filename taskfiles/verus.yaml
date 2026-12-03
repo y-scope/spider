@@ -1,0 +1,13 @@
+version: "3"
+
+tasks:
+  # Runs the Verus proofs of the storage service's task state machine. Verus is not a dependency of
+  # the Rust build, so it must be installed separately. See
+  # `components/spider-storage/verus/README.md` for the version the proofs were written against.
+  #
+  # Verus writes its output into the current directory, so the proofs run in the build directory.
+  verify:
+    deps: [":init"]
+    dir: "{{.G_BUILD_DIR}}"
+    cmds:
+      - "verus --crate-type=lib {{.ROOT_DIR}}/components/spider-storage/verus/task_state_machine.rs"
