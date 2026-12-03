@@ -7,12 +7,10 @@ use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::tree::EventReceivers;
-use crate::cache::tree::RecoveredRow;
 use crate::cache::tree::RecoveredTree;
 use crate::cache::tree::TreeControlBlock;
 use crate::cache::tree::TreeStructure;
 use crate::db::InternalJobOrchestration;
-use crate::db::RecoverableJobContext;
 use crate::inbound_queue::InboundQueueSender;
 use crate::state::StorageServerError;
 use crate::task_instance_pool::TaskInstancePoolConnector;
@@ -118,7 +116,7 @@ pub(super) async fn recover_trees<
 > {
     let contexts = db.get_recoverable_jobs().await?;
     let mut recovered_trees = Vec::new();
-    for tree in RecoveredTree::group(contexts, |context| RecoveredRow::from(context)) {
+    for tree in RecoveredTree::group(contexts) {
         recovered_trees.push(
             recover_tree(
                 tree,
@@ -160,7 +158,7 @@ async fn recover_tree<
     InboundQueueSenderType: InboundQueueSender,
     TaskInstancePoolConnectorType: TaskInstancePoolConnector,
 >(
-    tree: RecoveredTree<RecoverableJobContext>,
+    tree: RecoveredTree,
     shutdown_handle: &ShutdownHandle,
     inbound_queue_sender: &InboundQueueSenderType,
     task_instance_pool_connector: &TaskInstancePoolConnectorType,
@@ -172,7 +170,7 @@ async fn recover_tree<
     let root_id = tree.root_id();
     let structure = tree.rebuild_structure();
     let (tree_control_block, receivers) = TreeControlBlock::new(shutdown_handle.clone());
-    let contexts = tree.into_jobs();
+    let contexts = tree.into_contexts();
     let mut jcbs = Vec::with_capacity(contexts.len());
     for context in contexts {
         let (job_id, state, parent_id) = (

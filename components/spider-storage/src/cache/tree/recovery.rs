@@ -40,48 +40,42 @@ impl From<&RecoverableJobContext> for RecoveredRow {
     }
 }
 
-/// The loaded rows of one job tree, each with a job.
-///
-/// # Type Parameters
-///
-/// * `JobType` - The type of the job of each row.
-pub struct RecoveredTree<JobType> {
+/// The loaded rows of one job tree, each with the context of its job.
+pub struct RecoveredTree {
     root_id: JobId,
-    rows: Vec<(RecoveredRow, JobType)>,
+    jobs: Vec<RecoveredJob>,
 }
 
-impl<JobType> RecoveredTree<JobType> {
-    /// Groups `jobs` into trees, each job with its row that `row_of` builds, by the root of each
-    /// row's tree: the row's root, or the row's own ID if it has none. A tree's root row is absent
-    /// if the root is terminal.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `RowOfType` - The type of the closure that builds the row of each job.
+impl RecoveredTree {
+    /// Groups the jobs of `contexts` into trees, each job with its row built from its context, by
+    /// the root of each row's tree: the row's root, or the row's own ID if it has none. A tree's
+    /// root row is absent if the root is terminal.
     ///
     /// # Returns
     ///
     /// The trees, by ascending root ID, each with its rows by ascending ID.
     #[must_use]
-    pub fn group<RowOfType: FnMut(&JobType) -> RecoveredRow>(
-        jobs: Vec<JobType>,
-        mut row_of: RowOfType,
-    ) -> Vec<Self> {
-        let mut rows: Vec<(RecoveredRow, JobType)> =
-            jobs.into_iter().map(|job| (row_of(&job), job)).collect();
-        rows.sort_unstable_by_key(|(row, _)| row.id.get());
-        let mut rows_by_tree: BTreeMap<u64, Vec<(RecoveredRow, JobType)>> = BTreeMap::new();
-        for (row, job) in rows {
-            rows_by_tree
-                .entry(row.tree_id().get())
-                .or_default()
-                .push((row, job));
-        }
-        rows_by_tree
+    pub fn group(contexts: Vec<RecoverableJobContext>) -> Vec<Self> {
+        let mut jobs: Vec<RecoveredJob> = contexts
             .into_iter()
-            .map(|(root_id, rows)| Self {
+            .map(|context| RecoveredJob {
+                row: RecoveredRow::from(&context),
+                context,
+            })
+            .collect();
+        jobs.sort_unstable_by_key(|job| job.row.id.get());
+        let mut jobs_by_tree: BTreeMap<u64, Vec<RecoveredJob>> = BTreeMap::new();
+        for job in jobs {
+            jobs_by_tree
+                .entry(job.row.tree_id().get())
+                .or_default()
+                .push(job);
+        }
+        jobs_by_tree
+            .into_iter()
+            .map(|(root_id, jobs)| Self {
                 root_id: JobId::from(root_id),
-                rows,
+                jobs,
             })
             .collect()
     }
@@ -104,64 +98,56 @@ impl<JobType> RecoveredTree<JobType> {
 
     /// # Returns
     ///
-    /// The jobs of the tree's rows, in the order of the rows.
+    /// The contexts of the tree's jobs, in the order of the rows.
     #[must_use]
-    pub fn into_jobs(self) -> Vec<JobType> {
-        self.rows.into_iter().map(|(_, job)| job).collect()
+    pub fn into_contexts(self) -> Vec<RecoverableJobContext> {
+        self.jobs.into_iter().map(|job| job.context).collect()
     }
 
     /// # Returns
     ///
     /// An iterator over the tree's rows, by ascending ID.
     fn rows(&self) -> impl Iterator<Item = &RecoveredRow> + Clone {
-        self.rows.iter().map(|(row, _)| row)
+        self.jobs.iter().map(|job| &job.row)
     }
+}
+
+/// A loaded job, with its row built from its context.
+struct RecoveredJob {
+    row: RecoveredRow,
+    context: RecoverableJobContext,
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use spider_core::job::JobState;
     use spider_core::types::id::JobId;
 
-    use crate::cache::tree::RecoveredRow;
     use crate::cache::tree::RecoveredTree;
-    use crate::cache::tree::test_utils::ROOT_ROW;
+    use crate::cache::tree::test_utils::context;
     use crate::cache::tree::test_utils::lineage;
-    use crate::cache::tree::test_utils::row;
+    use crate::db::RecoverableJobContext;
 
     #[test]
     fn rows_are_grouped_by_the_root_of_their_tree_in_ascending_id_order() {
-        let other_root = RecoveredRow {
-            id: JobId::from(4),
-            state: JobState::Running,
-            ..ROOT_ROW
-        };
-        let row_of_a_terminal_root = RecoveredRow {
-            lineage: Some(lineage(6, 5)),
-            ..row(7, 6, JobState::CleanupReady)
-        };
-        let rows = [
-            row(3, 2, JobState::Running),
-            row_of_a_terminal_root,
-            other_root,
-            row(2, 1, JobState::BlockingOnChildren),
-            ROOT_ROW,
+        let contexts = vec![
+            context(3, Some(lineage(2, 1)), JobState::Running),
+            context(7, Some(lineage(6, 5)), JobState::Running),
+            context(4, None, JobState::Running),
+            context(2, Some(lineage(1, 1)), JobState::BlockingOnChildren),
+            context(1, None, JobState::BlockingOnChildren),
         ];
-        let job_ids: Vec<JobId> = rows.iter().map(|row| row.id).collect();
-        let mut rows_by_job_id: HashMap<JobId, RecoveredRow> =
-            rows.into_iter().map(|row| (row.id, row)).collect();
-        let trees = RecoveredTree::group(job_ids, |job_id| {
-            rows_by_job_id
-                .remove(job_id)
-                .expect("each job should have one row")
-        });
-        let groups: Vec<(JobId, Vec<JobId>, Vec<JobId>)> = trees
+        let groups: Vec<(JobId, Vec<JobId>, Vec<JobId>)> = RecoveredTree::group(contexts)
             .into_iter()
             .map(|tree| {
+                let root_id = tree.root_id();
                 let row_ids = tree.rows().map(|row| row.id).collect();
-                (tree.root_id(), row_ids, tree.into_jobs())
+                let context_ids = tree
+                    .into_contexts()
+                    .iter()
+                    .map(RecoverableJobContext::id)
+                    .collect();
+                (root_id, row_ids, context_ids)
             })
             .collect();
         let job_ids =

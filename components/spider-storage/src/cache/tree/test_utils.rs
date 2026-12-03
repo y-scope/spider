@@ -2,6 +2,7 @@
 
 use spider_core::job::JobState;
 use spider_core::types::id::JobId;
+use spider_core::types::id::ResourceGroupId;
 
 use crate::cache::task::PreparedChild;
 use crate::cache::tree::Lane;
@@ -9,6 +10,10 @@ use crate::cache::tree::RecoveredRow;
 use crate::cache::tree::TreeEvent;
 use crate::cache::tree::TreeEventKind;
 use crate::db::JobLineage;
+use crate::db::RecoverableJobContext;
+use crate::job_submission::create_validated_submission;
+use crate::state::test_utils::create_test_task_graph;
+use crate::state::test_utils::create_test_task_graph_input;
 
 pub(super) const ROOT_ID: JobId = JobId::from(1);
 
@@ -74,4 +79,28 @@ pub(super) const fn lineage(parent_id: u64, root_id: u64) -> JobLineage {
         parent_id: JobId::from(parent_id),
         root_id: JobId::from(root_id),
     }
+}
+
+/// # Returns
+///
+/// The context of the loaded job `id` in `state`, under the parent of `lineage` if it is a child,
+/// with empty outputs and a submission without a commit task or a cleanup task.
+///
+/// # Panics
+///
+/// Panics if the context can't be created, e.g., if `state` is commit-ready or cleanup-ready.
+pub(super) fn context(
+    id: u64,
+    lineage: Option<JobLineage>,
+    state: JobState,
+) -> RecoverableJobContext {
+    RecoverableJobContext::create(
+        JobId::from(id),
+        ResourceGroupId::random(),
+        state,
+        create_validated_submission(create_test_task_graph(), create_test_task_graph_input()),
+        Some(Vec::new()),
+        lineage,
+    )
+    .expect("the job's context should be valid")
 }
