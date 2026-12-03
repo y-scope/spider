@@ -168,8 +168,11 @@ impl SpiderClient {
     ///   e.g., because the job is a child job.
     /// * [`ClientError::Unauthenticated`] if the storage server rejects the request as
     ///   unauthenticated.
-    /// * [`ClientError::Deserialization`] if the returned outputs are empty, carry an unknown
-    ///   serialize option, or cannot be decompressed or unframed.
+    /// * [`ClientError::Deserialization`] if the serialized outputs buffer:
+    ///   * is empty (a buffer that encodes zero outputs isn't an error and returns an empty
+    ///     vector);
+    ///   * has an unknown serialize option; or
+    ///   * has a payload that can't be decompressed or unframed.
     /// * [`ClientError::Transport`] if the connection to the storage server can't be established,
     ///   or the server is unavailable.
     /// * [`ClientError::Server`] for any other error status, including a client-side transport
