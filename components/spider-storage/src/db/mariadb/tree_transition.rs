@@ -15,6 +15,7 @@ use crate::db::mariadb::SELECT_MAX_ALLOWED_PACKET_QUERY;
 use crate::db::mariadb::fence::FencePredicate;
 use crate::db::mariadb::mysql_error::is_connection_loss;
 use crate::db::mariadb::mysql_error::is_payload_rejection;
+use crate::db::mariadb::schema::DepthColumn;
 use crate::db::mariadb::schema::JOBS_TABLE_NAME;
 use crate::db::mariadb::schema::STORAGE_FENCE_TABLE_NAME;
 
@@ -612,7 +613,9 @@ fn exceeds_max_allowed_packet(chunk: &[ChildJobInsertion<'_>], max_allowed_packe
 ///
 /// Returns an error if:
 ///
-/// * [`DbError::CorruptedDbState`] if the database returns a different number of IDs than rows.
+/// * [`DbError::CorruptedDbState`] if:
+///   * An insertion's depth doesn't fit in the `depth` column.
+///   * The database returns a different number of IDs than rows.
 /// * Forwards [`sqlx::query::QueryScalar::fetch_all`]'s return values on failure.
 async fn insert_child_job_rows(
     connection: &mut MySqlConnection,
@@ -624,12 +627,23 @@ async fn insert_child_job_rows(
         table = JOBS_TABLE_NAME,
     );
 
+    let depths = chunk
+        .iter()
+        .map(|insertion| {
+            DepthColumn::try_from(insertion.depth).map_err(|_| {
+                DbError::CorruptedDbState(format!(
+                    "a child of job `{}` has the depth {}, which doesn't fit in the `depth` column",
+                    insertion.parent_id, insertion.depth
+                ))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut query_builder = QueryBuilder::<MySql>::new(INSERT_PREFIX);
-    query_builder.push_values(chunk, |mut row, insertion| {
+    query_builder.push_values(chunk.iter().zip(depths), |mut row, (insertion, depth)| {
         row.push_bind(insertion.resource_group_id)
             .push_bind(insertion.parent_id)
             .push_bind(insertion.root_id)
-            .push_bind(insertion.depth)
+            .push_bind(depth)
             .push_bind(JobState::Running)
             .push_bind(
                 insertion

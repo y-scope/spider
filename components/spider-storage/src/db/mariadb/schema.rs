@@ -4,6 +4,7 @@ use sqlx::MySqlPool;
 
 use crate::db::DbError;
 use crate::db::mariadb::execution_manager::ExecutionManagerState;
+use crate::limits::MAX_DEPTH;
 
 pub(super) const RESOURCE_GROUPS_TABLE_NAME: &str = "resource_groups";
 pub(super) const JOBS_TABLE_NAME: &str = "jobs";
@@ -11,6 +12,9 @@ pub(super) const EXECUTION_MANAGERS_TABLE_NAME: &str = "execution_managers";
 pub(super) const SCHEDULERS_TABLE_NAME: &str = "schedulers";
 pub(super) const SESSIONS_TABLE_NAME: &str = "sessions";
 pub(super) const STORAGE_FENCE_TABLE_NAME: &str = "storage_fence";
+
+/// The Rust type of the jobs table's `depth` column.
+pub(super) type DepthColumn = u16;
 
 /// Creates every storage table that does not exist yet.
 ///
@@ -39,6 +43,11 @@ pub(super) async fn create_tables(pool: &MySqlPool) -> Result<(), DbError> {
         .await?;
     Ok(())
 }
+
+const _: () = assert!(
+    MAX_DEPTH >> DepthColumn::BITS == 0,
+    "`MAX_DEPTH` must fit in the `depth` column"
+);
 
 #[must_use]
 const fn resource_groups_creation_query() -> &'static str {
@@ -73,7 +82,7 @@ CREATE TABLE IF NOT EXISTS `{JOBS_TABLE_NAME}` (
   `num_retries` INT UNSIGNED NOT NULL DEFAULT 0,
   `parent_id` BIGINT UNSIGNED DEFAULT NULL,
   `root_id` BIGINT UNSIGNED DEFAULT NULL,
-  `depth` INT UNSIGNED NOT NULL DEFAULT 0,
+  `depth` SMALLINT UNSIGNED NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
   INDEX `job_state` (`state`),
   INDEX `job_parent` (`parent_id`),

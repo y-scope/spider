@@ -24,6 +24,7 @@ use crate::db::mariadb::MariaDbStorageConnector;
 use crate::db::mariadb::mysql_error::MYSQL_ER_BAD_NULL_ERROR;
 use crate::db::mariadb::mysql_error::MYSQL_ER_FK_CONSTRAINT;
 use crate::db::mariadb::mysql_error::has_mysql_error_number;
+use crate::db::mariadb::schema::DepthColumn;
 use crate::db::mariadb::schema::JOBS_TABLE_NAME;
 use crate::db::mariadb::schema::STORAGE_FENCE_TABLE_NAME;
 use crate::job_submission::CompressedJobSubmission;
@@ -395,7 +396,7 @@ struct RecoverableJobRowProjection {
     serialized_job_outputs: Option<Vec<u8>>,
     parent_id: Option<JobId>,
     root_id: Option<JobId>,
-    depth: u32,
+    depth: DepthColumn,
 }
 
 impl TryFrom<RecoverableJobRowProjection> for RecoverableJobContext {
@@ -452,7 +453,7 @@ impl TryFrom<RecoverableJobRowProjection> for RecoverableJobContext {
             submission,
             outputs,
             lineage,
-            row.depth,
+            u32::from(row.depth),
         )
     }
 }
