@@ -604,7 +604,12 @@ impl TaskGraph {
             .validate_and_compute_parent_indices(sourced_input_dep_indices.as_deref(), wait_for)?;
 
         let task_idx = self.get_next_task_index();
-        let input_dep_indices = self.connect_inputs(task_idx, inputs, sourced_input_dep_indices);
+        let input_dep_indices = match sourced_input_dep_indices {
+            Some(sourced_input_dep_indices) => {
+                self.connect_sourced_inputs(task_idx, sourced_input_dep_indices)
+            }
+            None => self.create_job_inputs(task_idx, inputs),
+        };
         for parent_idx in &parent_indices {
             self.tasks
                 .get_mut(*parent_idx)
@@ -777,36 +782,42 @@ impl TaskGraph {
         Ok(parent_indices)
     }
 
-    /// Connects the inputs of the task to be inserted to their data-flow dependencies.
-    ///
-    /// * If `sourced_input_dep_indices` is `Some`, each input is added as a destination of the
-    ///   given data-flow dependency at the same position.
-    /// * Otherwise, a new data-flow dependency without a source task is created for each input.
+    /// Adds each input of the task to be inserted as a destination of the data-flow dependency at
+    /// the same position in `sourced_input_dep_indices`.
     ///
     /// # Returns
     ///
-    /// A vector of input data-flow dependency indices.
+    /// The given `sourced_input_dep_indices`.
     ///
     /// # Panics
     ///
     /// Panics if any of `sourced_input_dep_indices` references a non-existent data-flow dependency,
     /// which indicates a bug in the task graph implementation.
-    fn connect_inputs(
+    fn connect_sourced_inputs(
+        &mut self,
+        task_idx: TaskIndex,
+        sourced_input_dep_indices: Vec<DataflowDependencyIndex>,
+    ) -> Vec<DataflowDependencyIndex> {
+        for (position, input_dep_idx) in sourced_input_dep_indices.iter().enumerate() {
+            self.dataflow_deps
+                .get_mut(*input_dep_idx)
+                .expect("input dep indices should be validated in the previous step")
+                .add_dst(TaskInputOutputIndex { task_idx, position });
+        }
+        sourced_input_dep_indices
+    }
+
+    /// Creates a new data-flow dependency without a source task for each input of the task to be
+    /// inserted.
+    ///
+    /// # Returns
+    ///
+    /// A vector of the created data-flow dependency indices, in the same order as `inputs`.
+    fn create_job_inputs(
         &mut self,
         task_idx: TaskIndex,
         inputs: Vec<DataTypeDescriptor>,
-        sourced_input_dep_indices: Option<Vec<DataflowDependencyIndex>>,
     ) -> Vec<DataflowDependencyIndex> {
-        if let Some(input_dep_indices) = sourced_input_dep_indices {
-            for (position, input_dep_idx) in input_dep_indices.iter().enumerate() {
-                self.dataflow_deps
-                    .get_mut(*input_dep_idx)
-                    .expect("input dep indices should be validated in the previous step")
-                    .add_dst(TaskInputOutputIndex { task_idx, position });
-            }
-            return input_dep_indices;
-        }
-
         let mut input_dep_indices = Vec::new();
         for (position, input_type) in inputs.into_iter().enumerate() {
             let input_dep_idx = self.get_next_dataflow_dep_index();

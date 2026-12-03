@@ -19,9 +19,9 @@ A task is a vertex in the task graph. Each task contains metadata required for e
 Tasks are classified based on their position in the graph:
 
 * Root task: A task with no parent tasks. It serves as a starting point for execution.
-* Input task: A task whose inputs are all job inputs. Every root task is an input task. An input task
-  may still have parent tasks through [control-flow dependencies](#control-flow-dependencies), in
-  which case it isn't a root task.
+* Input task: A task whose inputs are all job inputs. Every root task is an input task. An input
+  task may still have parent tasks through [control-flow dependencies](#control-flow-dependencies),
+  in which case it isn't a root task.
 * Output task: A task with no child tasks of either kind of dependency. It represents a terminal
   point in the execution, and its outputs are the job outputs.
 * Intermediate task: A task that has both parent and child tasks.
@@ -109,8 +109,8 @@ either implied by a data-flow dependency or declared explicitly.
   *child* of each of its parents.
 * The set of all parent–child relationships defines the **directed edges** of the task graph.
 
-The `wait_for` list of a task declares the tasks that must succeed before the task can be
-scheduled, without passing any data between them:
+The `wait_for` list of a task declares the tasks that must succeed before the task can be scheduled,
+without passing any data between them:
 
 * Each entry must reference a task inserted before the task. This keeps the task graph acyclic.
 * Entries may repeat, and may reference tasks that are already data-flow parents of the task.
