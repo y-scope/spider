@@ -295,6 +295,7 @@ async fn fail_tree<DbConnectorType: InternalJobOrchestration>(
         root_id = ? root_id,
         violation = % violation,
         job_ids = ? failed_job_ids,
+        updates = ? updates,
         "Failing a job tree that breaks a tree invariant at startup."
     );
     db.apply_tree_transition(TreeTransition {
