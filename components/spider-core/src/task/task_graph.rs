@@ -567,7 +567,7 @@ impl TaskGraph {
     ///
     /// # Returns
     ///
-    /// The index of the newly inserted task.
+    /// The index of the newly inserted task on success.
     ///
     /// # Errors
     ///
@@ -2874,6 +2874,7 @@ mod tests {
         let first_task = graph
             .get_task(first_task_idx)
             .expect("first task should exist");
+        assert_eq!(first_task.get_child_indices(), &[second_task_idx]);
         let mut expected_input_indices = first_task.get_input_dep_indices().clone();
         expected_input_indices.extend(second_task.get_input_dep_indices());
         assert_eq!(graph.get_task_graph_input_indices(), expected_input_indices);

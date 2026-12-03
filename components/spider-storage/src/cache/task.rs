@@ -632,9 +632,9 @@ impl SharedTaskControlBlock {
     /// ## Returned directly
     ///
     /// * [`InternalError::TaskGraphCorrupted`] if:
-    ///   * The child TCB is not found in the TCB buffer; or
-    ///   * An input or output dependency index is out of range in the dataflow deps buffer; or
-    ///   * Any input task has an unset input, or any non-input task has an input set.
+    ///   * a child TCB is not found in the TCB buffer;
+    ///   * an input or output dependency index is out of range in the dataflow deps buffer; or
+    ///   * any input task has an unset input, or any non-input task has an input set.
     async fn create(
         task: &Task,
         tcb_buffer: &HashMap<TaskIndex, Self>,

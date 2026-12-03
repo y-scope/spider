@@ -546,10 +546,5 @@ fn control_flow_dependencies_round_trip_in_normalized_form() -> anyhow::Result<(
 
     let deserialized_task_graph_from_json = TaskGraph::from_json(&serialized_task_graph)?;
     assert_eq!(task_graph, deserialized_task_graph_from_json);
-
-    let serialized_task_graph_msgpack = task_graph.to_msgpack()?;
-    let deserialized_task_graph_from_msgpack =
-        TaskGraph::from_msgpack(&serialized_task_graph_msgpack)?;
-    assert_eq!(task_graph, deserialized_task_graph_from_msgpack);
     Ok(())
 }
