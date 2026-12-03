@@ -58,7 +58,7 @@ impl TaskInstancePoolConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskInstancePoolInvalidConfig`] if `execution_manager_stale_cutoff_sec`,
     ///   `gc_interval_sec`, or `message_channel_capacity` is zero.
@@ -131,7 +131,7 @@ pub trait TaskInstancePoolConnector: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskInstancePoolCorrupted`] if the pool coroutine has terminated.
     async fn register_task_instance(
@@ -152,7 +152,7 @@ pub trait TaskInstancePoolConnector: Clone + Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::TaskInstancePoolCorrupted`] if the pool coroutine has terminated.
     async fn register_termination_task_instance(
@@ -231,9 +231,9 @@ impl TaskInstancePoolConnector for TaskInstancePoolHandle {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`TaskInstancePoolConfig::validate`]'s return values on failure.
+/// * [`TaskInstancePoolConfig::validate`]'s errors.
 pub fn create_task_instance_pool<
     InboundQueueSenderType: InboundQueueSender + 'static,
     LivenessStoreType: ExecutionManagerLivenessManagement + 'static,
@@ -353,10 +353,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::handle_message`]'s return values on failure.
-    /// * Forwards [`Self::run_gc_cycle_at`]'s return values on failure.
+    /// * [`Self::handle_message`]'s errors.
+    /// * [`Self::run_gc_cycle_at`]'s errors.
     async fn run(
         mut self,
         shutdown_handle: &ShutdownHandle,
@@ -389,11 +389,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ExecutionManagerLivenessManagement::is_execution_manager_alive`]'s return
-    ///   values on failure.
-    /// * Forwards [`Self::re_enqueue_task`]'s return values on failure.
+    /// * [`ExecutionManagerLivenessManagement::is_execution_manager_alive`]'s errors.
+    /// * [`Self::re_enqueue_task`]'s errors.
     #[allow(clippy::set_contains_or_insert)]
     async fn handle_message(&mut self, message: PoolMessage) -> Result<(), InternalError> {
         match message {
@@ -441,14 +440,14 @@ impl<
     ///    been processed by a prior cycle) are re-enqueued. The entry stays in the pool so the
     ///    original instance can still complete normally.
     /// 3. **Already-terminated cleanup**: Instances whose TCB has reached a terminal state (task
-    //     completed via the normal succeed/fail/cancel path) are simply removed from the pool.
+    ///    completed via the normal succeed/fail/cancel path) are simply removed from the pool.
+    ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ExecutionManagerLivenessManagement::get_dead_execution_managers`]'s return
-    ///   values on failure.
-    /// * Forwards [`Self::re_enqueue_task`]'s return values on failure.
+    /// * [`ExecutionManagerLivenessManagement::get_dead_execution_managers`]'s errors.
+    /// * [`Self::re_enqueue_task`]'s errors.
     async fn run_gc_cycle_at(&mut self, gc_started_at: SystemTime) -> Result<(), InternalError> {
         let dead_em_ids: Vec<ExecutionManagerId> = self
             .execution_manager_liveness_store
@@ -513,11 +512,11 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`InboundQueueSender::send_task_ready`]'s return values on failure.
-    /// * Forwards [`InboundQueueSender::send_commit_ready`]'s return values on failure.
-    /// * Forwards [`InboundQueueSender::send_cleanup_ready`]'s return values on failure.
+    /// * [`InboundQueueSender::send_task_ready`]'s errors.
+    /// * [`InboundQueueSender::send_commit_ready`]'s errors.
+    /// * [`InboundQueueSender::send_cleanup_ready`]'s errors.
     async fn re_enqueue_task(&self, metadata: &TaskInstanceMetadata) -> Result<(), InternalError> {
         match metadata.task_id {
             TaskId::Index(task_index) => {

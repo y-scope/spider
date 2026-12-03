@@ -33,18 +33,18 @@ impl GrpcSchedulerClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`SchedulerError::Transport`] if tonic cannot create or connect to the endpoint.
+    /// * [`ConnectionPool::connect`]'s errors, as [`SchedulerError::Transport`], if a connection to
+    ///   `endpoint` fails to establish.
     pub async fn connect(
         endpoint: Endpoint,
         pool_size: NonZeroUsize,
     ) -> Result<Self, SchedulerError> {
-        let connection_pool = ConnectionPool::connect(endpoint, pool_size, |channel| {
-            SchedulerServiceClient::new(channel)
-        })
-        .await
-        .map_err(to_transport_error)?;
+        let connection_pool =
+            ConnectionPool::connect(endpoint, pool_size, SchedulerServiceClient::new)
+                .await
+                .map_err(to_transport_error)?;
 
         Ok(Self { connection_pool })
     }

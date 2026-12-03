@@ -172,9 +172,9 @@ impl ProcessPool {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::spawn_executor`]'s return values on failure.
+    /// * [`Self::spawn_executor`]'s errors.
     pub fn new(
         config: ProcessPoolConfig,
         log_handle: ExecutorLogHandle,
@@ -205,12 +205,15 @@ impl ProcessPool {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::NotRunning`] if the pool's handle was empty at entry — meaning a prior
     ///   respawn failed and the pool is unrecoverable. The pool should be discarded.
-    /// * Forwards [`build_request`]'s return values on failure.
-    /// * Forwards [`Self::spawn_executor`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`build_request`]'s errors.
+    /// * [`Self::spawn_executor`]'s errors.
     pub async fn execute(
         &self,
         request: ExecuteRequest,
@@ -266,11 +269,15 @@ impl ProcessPool {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::ExecutorCreationFailure`] if the piped stdin, stdout, or stderr handles
-    ///   cannot be claimed after spawn.
-    /// * Forwards [`Command::spawn`]'s return values on failure.
+    /// * [`std::io::Error`] returned from [`std::io::Error::other`](std::io::Error#method.other),
+    ///   converted into [`InternalError::ExecutorCreationFailure`], if the piped stdin, stdout, or
+    ///   stderr handles cannot be claimed after spawn.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Command::spawn`]'s errors.
     fn spawn_executor(&self) -> Result<ExecutorHandle, InternalError> {
         let executor_id = self.next_executor_id.fetch_add(1, Ordering::Relaxed);
 
@@ -426,10 +433,10 @@ impl ExecutorHandle {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`TaskContext::new`]'s return values on failure.
-/// * Forwards [`rmp_serde::to_vec`]'s return values on failure.
+/// * [`TaskContext::new`]'s errors.
+/// * [`rmp_serde::to_vec`]'s errors.
 fn build_request(request: ExecuteRequest) -> Result<Request, InternalError> {
     let ExecuteRequest {
         job_id,

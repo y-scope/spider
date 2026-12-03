@@ -194,9 +194,9 @@ impl<'structure_lifetime> RoundPlanner<'structure_lifetime> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`EventPlan::of`]'s return values on failure.
+    /// * [`EventPlan::of`]'s errors.
     pub(super) fn plan_event(&mut self, event: &TreeEvent) -> Result<Admission, InternalError> {
         let event_plan = EventPlan::of(event, &self.overlay)?;
         let admission = self.plan.admission(&event_plan);
@@ -263,7 +263,7 @@ impl<'structure_lifetime> Overlay<'structure_lifetime> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::JobNotFound`] if `job_id` is not in the tree.
     /// * [`InternalError::UnexpectedParentState`] if the parent is [`JobState::Ready`],
@@ -396,15 +396,18 @@ impl EventPlan {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::NonRootCancelled`] if the event is a [`TreeEventKind::CancelRoot`] of a
     ///   job in the tree other than its root, whatever the job's state.
     /// * [`InternalError::ChildrenOverJobLimits`] if the event is a
     ///   [`TreeEventKind::RegularTasksDone`] whose children exceed the limits of one job (see
     ///   [`ChildJobUsage::is_within_job_limits`]), and the job's state accepts it.
-    /// * Forwards [`Self::climb_after_success`]'s return values on failure.
-    /// * Forwards [`Self::fail_and_abort`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::climb_after_success`]'s errors.
+    /// * [`Self::fail_and_abort`]'s errors.
     fn of(event: &TreeEvent, overlay: &Overlay<'_>) -> Result<Self, InternalError> {
         let job_id = event.job_id;
         let Some(node) = overlay.node(job_id) else {
@@ -583,12 +586,15 @@ impl EventPlan {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::JobNotFound`] if an ancestor above the job's parent is not in the tree.
     /// * [`InternalError::UnexpectedParentState`] if an ancestor above the job's parent does not
     ///   block on its children.
-    /// * Forwards [`Overlay::blocking_parent`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Overlay::blocking_parent`]'s errors.
     fn fail_and_abort(
         job_id: JobId,
         node: &TreeNode,
@@ -766,11 +772,14 @@ impl EventPlan {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::BlockingJobWithoutActiveChild`] if a parent that blocks on its children
     ///   counts no active child.
-    /// * Forwards [`Overlay::blocking_parent`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Overlay::blocking_parent`]'s errors.
     fn climb_after_success(
         &mut self,
         overlay: &Overlay<'_>,

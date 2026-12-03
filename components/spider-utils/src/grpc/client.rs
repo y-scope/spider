@@ -38,9 +38,10 @@ impl<GrpcServiceClientType: Clone> ConnectionPool<GrpcServiceClientType> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`Error::TonicTransport`] if a connection to `endpoint` fails to establish.
+    /// * [`Endpoint::connect`]'s errors, as [`Error::TonicTransport`], if a connection to
+    ///   `endpoint` fails to establish.
     pub async fn connect<ClientFactory: Fn(Channel) -> GrpcServiceClientType>(
         endpoint: Endpoint,
         pool_size: NonZeroUsize,

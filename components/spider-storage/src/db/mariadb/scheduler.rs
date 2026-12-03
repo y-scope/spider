@@ -74,9 +74,9 @@ impl SchedulerRowProjection {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`DbError::CorruptedDbState`] if the scheduler host is empty.
+    /// * [`Host::new`]'s errors, as [`DbError::CorruptedDbState`], if the scheduler host is empty.
     fn into_registered_scheduler(self) -> Result<RegisteredScheduler, DbError> {
         let host = Host::new(self.host).map_err(|_| {
             DbError::CorruptedDbState(format!("scheduler `{}` has an empty host", self.id))

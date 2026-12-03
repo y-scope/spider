@@ -951,11 +951,11 @@ fn collect_instrument_table(receiver: mpsc::UnboundedReceiver<InstrumentSample>)
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`process_task`]'s return values on failure, except [`CacheError::StaleState`].
-/// * Forwards [`process_commit`]'s return values on failure, except [`CacheError::StaleState`].
-/// * Forwards [`process_cleanup`]'s return values on failure, except [`CacheError::StaleState`].
+/// * [`process_task`]'s errors, except [`CacheError::StaleState`], which it ignores.
+/// * [`process_commit`]'s errors, except [`CacheError::StaleState`], which it ignores.
+/// * [`process_cleanup`]'s errors, except [`CacheError::StaleState`], which it ignores.
 async fn run_execution_manager(mut ctx: EmContext) -> anyhow::Result<()> {
     let mut rng = rand::rngs::StdRng::from_os_rng();
     loop {
@@ -998,11 +998,17 @@ async fn run_execution_manager(mut ctx: EmContext) -> anyhow::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`SharedJobControlBlock::create_task_instance`]'s return values on failure.
-/// * Forwards [`SharedJobControlBlock::succeed_task_instance`]'s return values on failure.
-/// * Forwards [`SharedJobControlBlock::fail_task_instance`]'s return values on failure.
+/// * [`InstrumentedJcb::create_task_instance`]'s errors.
+/// * [`InstrumentedJcb::succeed_task_instance`]'s errors.
+/// * [`InstrumentedJcb::fail_task_instance`]'s errors.
+///
+/// ## Forwarded from values
+///
+/// * The failure-injection tasks' errors, except [`CacheError::StaleState`], which it ignores: the
+///   errors of [`InstrumentedJcb::create_task_instance`] and
+///   [`InstrumentedJcb::fail_task_instance`] in each task.
 async fn process_task(
     ctx: &EmContext,
     rng: &mut impl Rng,
@@ -1058,6 +1064,8 @@ async fn process_task(
             {
                 Ok(()) => {}
                 Err(e) if is_stale_state(&e) => {}
+                // yscope-linter: allow(errors-doc-opaque): each task's JCB errors are documented
+                // under `Forwarded from values`
                 Err(e) => return Err(e),
             }
         }
@@ -1082,10 +1090,10 @@ async fn process_task(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`SharedJobControlBlock::create_task_instance`]'s return values on failure.
-/// * Forwards [`SharedJobControlBlock::succeed_commit_task_instance`]'s return values on failure.
+/// * [`InstrumentedJcb::create_task_instance`]'s errors.
+/// * [`InstrumentedJcb::succeed_commit_task_instance`]'s errors.
 ///
 /// # Panics
 ///
@@ -1118,10 +1126,10 @@ async fn process_commit(ctx: &EmContext) -> Result<(), CacheError> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`SharedJobControlBlock::create_task_instance`]'s return values on failure.
-/// * Forwards [`SharedJobControlBlock::succeed_cleanup_task_instance`]'s return values on failure.
+/// * [`InstrumentedJcb::create_task_instance`]'s errors.
+/// * [`InstrumentedJcb::succeed_cleanup_task_instance`]'s errors.
 async fn process_cleanup(ctx: &EmContext) -> Result<(), CacheError> {
     let exec_ctx = ctx
         .jcb

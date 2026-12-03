@@ -145,7 +145,7 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`anyhow::Error`] if no batch was polled for `job_id`.
     fn find_batch(batches: &[ReadyBatch], job_id: JobId) -> anyhow::Result<&ReadyBatch> {

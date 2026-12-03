@@ -16,9 +16,11 @@ use rand::seq::SliceRandom;
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
-/// * [`anyhow::Error`] if an invariant is violated.
+/// * [`anyhow::Error`] if:
+///   * an invariant is violated; or
+///   * a non-first layer's size multiplied by [`NUM_INPUTS`] overflows `usize`.
 pub fn validate(sizes: &[usize]) -> anyhow::Result<()> {
     anyhow::ensure!(!sizes.is_empty(), "at least one layer is required");
     for (i, &size) in sizes.iter().enumerate() {

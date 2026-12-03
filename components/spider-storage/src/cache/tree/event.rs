@@ -79,9 +79,9 @@ impl TreeEventKind {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`StateRequirement::ensure_met`]'s return values on failure.
+    /// * [`StateRequirement::ensure_met`]'s errors.
     pub const fn ensure_accepts(&self, state: JobState) -> Result<(), StaleStateError> {
         self.state_requirement().ensure_met(state)
     }
@@ -126,12 +126,15 @@ impl Lane {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StaleStateError::JobAlreadyTerminated`] if `state` is terminal.
-    /// * [`StaleStateError::JobNoLongerRunning`], [`StaleStateError::JobNoLongerCommitReady`] or
-    ///   [`StaleStateError::JobNoLongerCleanupReady`], by lane, if `state` is any other state that
-    ///   does not run this lane.
+    /// * [`StaleStateError::JobNoLongerRunning`] if this is [`Self::Regular`] and `state` is any
+    ///   other state that does not run this lane.
+    /// * [`StaleStateError::JobNoLongerCommitReady`] if this is [`Self::Commit`] and `state` is any
+    ///   other state that does not run this lane.
+    /// * [`StaleStateError::JobNoLongerCleanupReady`] if this is [`Self::Cleanup`] and `state` is
+    ///   any other state that does not run this lane.
     pub const fn ensure_accepts(self, state: JobState) -> Result<(), StaleStateError> {
         match (self, state) {
             (Self::Regular, JobState::Running)
@@ -164,7 +167,7 @@ impl StateRequirement {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StaleStateError::JobAlreadyStarted`] if [`Self::Ready`] finds the job not
     ///   [`JobState::Ready`].
@@ -174,7 +177,10 @@ impl StateRequirement {
     ///   job [`JobState::CleanupReady`].
     /// * [`StaleStateError::JobAlreadyCancelled`] if [`Self::Cancellable`] finds the job
     ///   [`JobState::Cancelled`].
-    /// * Forwards [`Lane::ensure_accepts`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Lane::ensure_accepts`]'s errors.
     pub const fn ensure_met(self, state: JobState) -> Result<(), StaleStateError> {
         match self {
             Self::Ready => match state {

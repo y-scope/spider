@@ -54,10 +54,10 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`SchedulerRuntimeError::Stopping`] if the scheduler core does not stop before the
-    ///   configured timeout.
+    /// * [`tokio::time::timeout`]'s errors, as [`SchedulerRuntimeError::Stopping`], if the
+    ///   scheduler core does not stop before the configured timeout.
     pub async fn stop(self) -> Result<(), SchedulerRuntimeError> {
         self.cancellation_token.cancel();
 
@@ -103,9 +103,9 @@ impl Runtime {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`SchedulerStorageClient::register`]'s return values on failure.
+/// * [`SchedulerStorageClient::register`]'s errors.
 pub async fn create_runtime<SchedulerStorageClientType: SchedulerStorageClient + 'static>(
     config: RuntimeConfig,
     storage_client: SchedulerStorageClientType,

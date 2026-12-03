@@ -34,10 +34,10 @@ impl RgDispatchQueueWriter {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`SchedulerError::DispatchQueueClosed`] if either the group's dispatch queue is closed or
-    ///   the broadcast queue is closed.
+    /// * [`async_channel::Sender::try_send`]'s errors, as [`SchedulerError::DispatchQueueClosed`],
+    ///   if either the group's dispatch queue is closed or the broadcast queue is closed.
     pub(super) fn try_send(&self, assignment: TaskAssignment) -> Result<(), SchedulerError> {
         self.sender
             .try_send(assignment)
@@ -625,9 +625,9 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`RgDispatchQueueWriter::try_send`]'s return values on failure.
+    /// * [`RgDispatchQueueWriter::try_send`]'s errors.
     fn publish(writer: &RgDispatchQueueWriter, assignment: TaskAssignment) -> anyhow::Result<()> {
         writer.try_send(assignment)?;
         Ok(())

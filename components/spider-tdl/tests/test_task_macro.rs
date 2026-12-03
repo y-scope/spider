@@ -98,10 +98,10 @@ fn make_encoded_ctx() -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`rmp_serde::to_vec`]'s return values on failure.
-/// * Forwards [`TaskInputsSerializer::append`]'s return values on failure.
+/// * [`rmp_serde::to_vec`]'s errors.
+/// * [`TaskInputsSerializer::append`]'s errors.
 fn append_value<Val: Serialize>(
     inputs: &mut TaskInputsSerializer,
     value: &Val,
@@ -122,10 +122,10 @@ fn append_value<Val: Serialize>(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`decode_output_payloads`]'s return values on failure.
-/// * Forwards [`rmp_serde::from_slice`]'s return values on failure.
+/// * [`decode_output_payloads`]'s errors.
+/// * [`rmp_serde::from_slice`]'s errors.
 ///
 /// # Panics
 ///

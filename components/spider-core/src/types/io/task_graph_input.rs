@@ -92,14 +92,17 @@ impl TaskGraphInputEntry {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`TaskGraphInputError::EmptyEntry`] if `payload` is empty.
     /// * [`TaskGraphInputError::UnknownEntryTag`] if the leading tag byte maps to no known tag.
-    /// * [`TaskGraphInputError::InvalidSharedEntryLength`] if a shared entry's body is not exactly
-    ///   4 bytes.
     /// * [`TaskGraphInputError::SharedInputIdOutOfBounds`] if a shared entry's ID is not less than
     ///   `num_shared_input_payloads`.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`TryInto::try_into`]'s errors, as [`TaskGraphInputError::InvalidSharedEntryLength`], if a
+    ///   shared entry's body is not exactly 4 bytes.
     fn from_wire_payload(
         payload: &[u8],
         num_shared_input_payloads: usize,
@@ -147,10 +150,10 @@ impl TaskGraphInput {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
-    /// * Forwards [`Self::from_wire_bytes`]'s return values on failure.
+    /// * [`decode_zstd_bytes`]'s errors.
+    /// * [`Self::from_wire_bytes`]'s errors.
     pub fn from_zstd_compressed_bytes(bytes: &[u8]) -> Result<Self, TaskGraphInputError> {
         Self::from_wire_bytes(&decode_zstd_bytes(bytes)?)
     }
@@ -164,12 +167,15 @@ impl TaskGraphInput {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`TaskGraphInputError::TrailingBytes`] if unexpected bytes follow the serialized
     ///   positional inputs.
-    /// * Forwards [`WireFrameBuilder::unframe_payload_slices`]'s return values on failure.
-    /// * Forwards [`TaskGraphInputEntry::from_wire_payload`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`WireFrameBuilder::unframe_payload_slices`]'s errors.
+    /// * [`TaskGraphInputEntry::from_wire_payload`]'s errors.
     pub fn from_wire_bytes(wire_bytes: &[u8]) -> Result<Self, TaskGraphInputError> {
         let (shared_input_payload_slices, remaining) =
             WireFrameBuilder::unframe_payload_slices(wire_bytes)?;
@@ -205,11 +211,11 @@ impl TaskGraphInput {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`WireFrameBuilder::append_payload`]'s return values on failure.
-    /// * Forwards [`WireFrameBuilder::append_payload_parts`]'s return values on failure.
-    /// * Forwards [`encode_zstd_bytes`]'s return values on failure.
+    /// * [`WireFrameBuilder::append_payload`]'s errors.
+    /// * [`WireFrameBuilder::append_payload_parts`]'s errors.
+    /// * [`encode_zstd_bytes`]'s errors.
     pub fn to_zstd_compressed_bytes(&self) -> Result<Vec<u8>, TaskGraphInputError> {
         let mut shared_frame_builder = WireFrameBuilder::new();
         for shared_input_payload in &self.shared_input_payloads {
@@ -333,11 +339,11 @@ impl TaskGraphInputBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`TaskGraphInputError::SharedInputIdOverflow`] if the new shared input payload's ID
-    ///   exceeds [`u32::MAX`].
-    /// * Forwards [`rmp_serde::to_vec`]'s return values on failure.
+    /// * [`rmp_serde::to_vec`]'s errors.
+    /// * [`u32::try_from`]'s errors, as [`TaskGraphInputError::SharedInputIdOverflow`], if the new
+    ///   shared input payload's ID exceeds [`u32::MAX`].
     pub fn create_shared_input_payload<InputType: Serialize + ?Sized>(
         &mut self,
         input: &InputType,
@@ -354,7 +360,7 @@ impl TaskGraphInputBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`TaskGraphInputError::SharedInputIdOutOfBounds`] if `id` is out of bounds of the shared
     ///   input payloads created by this builder.
@@ -379,9 +385,9 @@ impl TaskGraphInputBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`rmp_serde::to_vec`]'s return values on failure.
+    /// * [`rmp_serde::to_vec`]'s errors.
     pub fn append_task_input<InputType: Serialize + ?Sized>(
         &mut self,
         input: &InputType,

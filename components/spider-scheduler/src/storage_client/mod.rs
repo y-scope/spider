@@ -37,7 +37,7 @@ pub trait SchedulerStorageClient: Send + Sync + Clone {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageClientError::Server`] if the storage service returns an error.
     /// * [`StorageClientError::Transport`] if the storage transport fails or returns malformed
@@ -60,8 +60,10 @@ pub trait SchedulerStorageClient: Send + Sync + Clone {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
+    /// * [`StorageClientError::InvalidInput`] if `max_items` or `wait` can't be represented in the
+    ///   request, or the storage service rejects the request as invalid.
     /// * [`StorageClientError::Server`] if the storage service returns an error.
     /// * [`StorageClientError::Transport`] if the storage transport fails or returns malformed
     ///   data.
@@ -87,8 +89,10 @@ pub trait SchedulerStorageClient: Send + Sync + Clone {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
+    /// * [`StorageClientError::InvalidInput`] if `max_items` or `wait` can't be represented in the
+    ///   request, or the storage service rejects the request as invalid.
     /// * [`StorageClientError::Server`] if the storage service returns an error.
     /// * [`StorageClientError::Transport`] if the storage transport fails or returns malformed
     ///   data.
@@ -114,8 +118,10 @@ pub trait SchedulerStorageClient: Send + Sync + Clone {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
+    /// * [`StorageClientError::InvalidInput`] if `max_items` or `wait` can't be represented in the
+    ///   request, or the storage service rejects the request as invalid.
     /// * [`StorageClientError::Server`] if the storage service returns an error.
     /// * [`StorageClientError::Transport`] if the storage transport fails or returns malformed
     ///   data.
@@ -137,10 +143,11 @@ pub trait SchedulerStorageClient: Send + Sync + Clone {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageClientError::JobNotFound`] if no job with the given identifier exists.
     /// * [`StorageClientError::Server`] if the storage server returns an error.
-    /// * [`StorageClientError::Transport`] if the storage server returns malformed data.
+    /// * [`StorageClientError::Transport`] if the storage transport fails or the storage server
+    ///   returns malformed data.
     async fn job_state(&self, job_id: JobId) -> Result<JobState, StorageClientError>;
 }

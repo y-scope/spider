@@ -62,7 +62,7 @@ pub trait LivenessClient: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`LivenessResponseError::ResourceGroupAuth`] if resource group authentication fails.
     /// * [`LivenessResponseError::Transport`] if the connection was lost or timed out.
@@ -84,7 +84,7 @@ pub trait LivenessClient: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`LivenessResponseError::MarkedDead`] if storage has already reaped this execution
     ///   manager.

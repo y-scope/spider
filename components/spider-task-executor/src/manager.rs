@@ -62,17 +62,21 @@ impl TdlPackage {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`ExecutorError::IncompatibleVersion`] if the package was built against an incompatible
+    /// * [`ExecutorError::IncompatibleVersion`] returned from
+    ///   [`ExecutorError::incompatible_version`] if the package was built against an incompatible
     ///   `spider-tdl` release.
     /// * [`ExecutorError::PackageInitError`] if the package's init function returned a
     ///   [`TdlError`].
-    /// * Forwards [`Library::new`]'s return values on failure.
-    /// * Forwards [`Library::get`]'s return values on failure for loading [`SYM_GET_VERSION`],
-    ///   [`SYM_GET_NAME`], or [`SYM_EXECUTE`].
-    /// * Forwards [`CCharArray::as_utf8`]'s return values on failure.
-    /// * Forwards [`rmp_serde::from_slice`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Library::new`]'s errors.
+    /// * [`Library::get`]'s errors, for loading [`SYM_GET_VERSION`], [`SYM_GET_NAME`], or
+    ///   [`SYM_EXECUTE`].
+    /// * [`CCharArray::as_utf8`]'s errors.
+    /// * [`rmp_serde::from_slice`]'s errors.
     pub fn load(path: &Path) -> Result<Self, ExecutorError> {
         // SAFETY: `Library::new` runs the dylib's initializers. Spider's design treats every TDL
         // package as trusted code installed by the operator, so this is the unsafety boundary for
@@ -160,13 +164,17 @@ impl TdlPackage {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`ExecutorError::TaskError`] if the user task returned a [`TdlError`] (including
     ///   `TaskNotFound` when `task_name` is unknown to the package).
-    /// * [`ExecutorError::SuccessPayloadDeserializationFailure`] if the successful task result
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`rmp_serde::from_slice`]'s errors.
+    /// * [`ExecutionSuccessOutcome::from_wire`]'s errors, as
+    ///   [`ExecutorError::SuccessPayloadDeserializationFailure`], if the successful task result
     ///   could not be decoded.
-    /// * Forwards [`rmp_serde::from_slice`]'s return values on failure.
     pub fn execute_task(
         &self,
         task_name: &str,
@@ -221,11 +229,14 @@ impl TdlPackageManager {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`ExecutorError::DuplicatePackage`] if a package with the same name is already loaded. The
     ///   freshly loaded library will be dropped (unloaded).
-    /// * Forwards [`TdlPackage::load`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`TdlPackage::load`]'s errors.
     pub fn load(&mut self, path: &Path) -> Result<&TdlPackage, ExecutorError> {
         let package = TdlPackage::load(path)?;
         if self.packages.contains_key(package.name()) {

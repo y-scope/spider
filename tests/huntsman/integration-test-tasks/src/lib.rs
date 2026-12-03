@@ -64,7 +64,7 @@ mod task_decl {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`TdlError::ExecutionError`] if `SPIDER_TEST_TDL_INIT_SHOULD_FAIL` is set in the
     ///   environment.
@@ -118,9 +118,9 @@ mod task_decl {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`submit_child`]'s return values on failure.
+    /// * [`submit_child`]'s errors.
     #[task(name = "create_children")]
     pub fn create_children(ctx: TaskContext, count: u64) -> Result<u64, TdlError> {
         for index in 0..count {
@@ -133,10 +133,13 @@ mod task_decl {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`TdlError::ExecutionError`] after queuing the submission.
-    /// * Forwards [`submit_child`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`submit_child`]'s errors.
     #[task(name = "create_children_then_fail")]
     pub fn create_children_then_fail(ctx: TaskContext) -> Result<(), TdlError> {
         submit_child(&ctx, 1)?;
@@ -149,9 +152,9 @@ mod task_decl {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`submit_child`]'s return values on failure.
+    /// * [`submit_child`]'s errors.
     ///
     /// # Panics
     ///
@@ -202,7 +205,7 @@ mod task_decl {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`TdlError::ExecutionError`] if the init hook did not run before this task was dispatched.
     #[task(name = "assert_initialized")]

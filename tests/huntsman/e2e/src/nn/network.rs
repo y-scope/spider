@@ -33,9 +33,9 @@ impl NeuralNetwork {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`wiring::validate`]'s return values on failure.
+    /// * [`wiring::validate`]'s errors.
     pub fn new(layer_specs: Vec<(usize, Neuron)>, seed: u64) -> anyhow::Result<Self> {
         let sizes: Vec<usize> = layer_specs.iter().map(|(size, _)| *size).collect();
         wiring::validate(&sizes)?;
@@ -131,7 +131,7 @@ impl NeuralNetwork {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`anyhow::Error`] if `inputs` length is not [`Self::num_graph_inputs`].
     pub fn simulate(&self, inputs: &[f64]) -> anyhow::Result<Vec<f64>> {

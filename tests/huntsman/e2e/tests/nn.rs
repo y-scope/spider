@@ -29,7 +29,7 @@ async fn test_nn() -> anyhow::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`anyhow::Error`] if any neural-network job fails or its task panics, listing every failure.
 ///
@@ -97,15 +97,22 @@ async fn run_neural_network_job_batches(resource_group_id: &'static str) -> anyh
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
-/// * Forwards [`NeuralNetwork::new`]'s return values on failure.
-/// * Forwards [`TaskGraphInputBuilder::create_shared_input_payload`]'s return values on failure.
-/// * Forwards [`TaskGraphInputBuilder::append_shared_task_input`]'s return values on failure.
-/// * Forwards [`TaskGraphInputBuilder::append_task_input`]'s return values on failure.
-/// * Forwards [`NeuralNetwork::simulate`]'s return values on failure.
-/// * Forwards [`NeuralNetwork::to_task_graph`]'s return values on failure.
-/// * Forwards [`SpiderTestDriver::run`]'s return values on failure.
+/// * [`anyhow::Error`] if:
+///   * the job fails or is cancelled; or
+///   * the job's output count doesn't match the simulation's.
+///
+/// ## Forwarded from calls
+///
+/// * [`NeuralNetwork::new`]'s errors.
+/// * [`TaskGraphInputBuilder::create_shared_input_payload`]'s errors.
+/// * [`TaskGraphInputBuilder::append_shared_task_input`]'s errors.
+/// * [`TaskGraphInputBuilder::append_task_input`]'s errors.
+/// * [`NeuralNetwork::simulate`]'s errors.
+/// * [`NeuralNetwork::to_task_graph`]'s errors.
+/// * [`SpiderTestDriver::run`]'s errors.
+/// * [`decode_output`]'s errors.
 async fn run_neural_network_job(
     resource_group_id: &str,
     seed: u64,

@@ -17,10 +17,10 @@ impl MariaDbStorageConnector {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`sqlx::query::QueryScalar::fetch_optional`]'s return values on failure.
-    /// * Forwards [`Self::ensure_fence_holds`]'s return values on failure.
+    /// * [`sqlx::query::QueryScalar::fetch_optional`]'s errors.
+    /// * [`Self::ensure_fence_holds`]'s errors.
     pub(super) async fn check_fence(
         &self,
         connection: &mut MySqlConnection,
@@ -42,10 +42,10 @@ impl MariaDbStorageConnector {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`sqlx::query::QueryScalar::fetch_optional`]'s return values on failure.
-    /// * Forwards [`Self::ensure_fence_holds`]'s return values on failure.
+    /// * [`sqlx::query::QueryScalar::fetch_optional`]'s errors.
+    /// * [`Self::ensure_fence_holds`]'s errors.
     pub(super) async fn probe_fence(
         &self,
         connection: &mut MySqlConnection,
@@ -76,7 +76,7 @@ impl MariaDbStorageConnector {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::Fenced`] if `fence_session_id` is a session ID other than this connector's.
     /// * [`DbError::CorruptedDbState`] if `fence_session_id` is `None`, that is, the fence row does
@@ -113,10 +113,10 @@ pub(super) struct FencePredicate {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`sqlx::Pool::acquire`]'s return values on failure.
-/// * Forwards [`bump_fence_on_connection`]'s return values on failure.
+/// * [`sqlx::Pool::acquire`]'s errors.
+/// * [`bump_fence_on_connection`]'s errors.
 pub(super) async fn bump_fence(
     pool: &MySqlPool,
     fence_id: u64,
@@ -135,11 +135,15 @@ pub(super) async fn bump_fence(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`sqlx::query::Query::execute`]'s return values on failure, including a lock wait
-///   timeout on the last attempt.
-/// * Forwards [`sqlx::query::QueryScalar::fetch_one`]'s return values on failure.
+/// * [`sqlx::query::Query::execute`]'s errors, when setting the session's lock wait timeout.
+/// * [`sqlx::query::QueryScalar::fetch_one`]'s errors.
+///
+/// ## Forwarded from values
+///
+/// * The fence update's [`sqlx::query::Query::execute`] errors, as [`DbError::Sql`], unless the
+///   error is a lock wait timeout before the last attempt.
 async fn bump_fence_on_connection(
     pool: &MySqlPool,
     connection: &mut MySqlConnection,
@@ -185,6 +189,8 @@ async fn bump_fence_on_connection(
                         attempt += 1;
                         break;
                     }
+                    // yscope-linter: allow(errors-doc-opaque): `update_result` is the pinned fence
+                    // update's `Query::execute` result, which `From` turns into `DbError::Sql`
                     Err(e) => return Err(e.into()),
                 },
                 _ = blocker_lookup_ticker.tick(), if is_blocker_lookup_enabled => {
@@ -214,9 +220,9 @@ async fn bump_fence_on_connection(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`sqlx::query::QueryScalar::fetch_all`]'s return values on failure.
+/// * [`sqlx::query::QueryScalar::fetch_all`]'s errors.
 async fn kill_fence_blockers(
     pool: &MySqlPool,
     waiting_connection_id: u64,

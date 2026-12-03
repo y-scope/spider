@@ -140,9 +140,9 @@ impl WireFrameBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`WireFrameBuilder::append_payload_parts`]'s return values on failure.
+    /// * [`WireFrameBuilder::append_payload_parts`]'s errors.
     pub fn append_payload(&mut self, payload: &[u8]) -> Result<(), WireError> {
         self.append_payload_parts(&[payload])
     }
@@ -152,10 +152,15 @@ impl WireFrameBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`WireError::Overflow`] if the total length of `parts` exceeds [`u32::MAX`].
-    /// * Forwards [`WireFrameBuilder::increment_count`]'s return values on failure.
+    /// * [`WireError::Overflow`] if the total length of `parts` overflows [`usize`].
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`WireFrameBuilder::increment_count`]'s errors.
+    /// * [`u32::try_from`]'s errors, as [`WireError::Overflow`], if the total length of `parts`
+    ///   exceeds [`u32::MAX`].
     pub fn append_payload_parts(&mut self, parts: &[&[u8]]) -> Result<(), WireError> {
         let payload_len = parts
             .iter()
@@ -186,11 +191,13 @@ impl WireFrameBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`WireError::Custom`] if [`rmp_serde::encode::write`] fails to serialize `value`.
-    /// * [`WireError::Overflow`] if the serialized payload length exceeds [`u32::MAX`].
-    /// * Forwards [`WireFrameBuilder::increment_count`]'s return values on failure.
+    /// * [`WireFrameBuilder::increment_count`]'s errors.
+    /// * [`rmp_serde::encode::write`]'s errors, as [`WireError::Custom`], if it fails to serialize
+    ///   `value`.
+    /// * [`u32::try_from`]'s errors, as [`WireError::Overflow`], if the serialized payload length
+    ///   exceeds [`u32::MAX`].
     pub fn append_serialize<ValueType: serde::Serialize + ?Sized>(
         &mut self,
         value: &ValueType,
@@ -237,9 +244,9 @@ impl WireFrameBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`WireFrameBuilder::unframe_payload_slices`]'s return values on failure.
+    /// * [`WireFrameBuilder::unframe_payload_slices`]'s errors.
     pub fn unframe_payloads(data: &[u8]) -> Result<Vec<Vec<u8>>, WireError> {
         let (payloads, _) = Self::unframe_payload_slices(data)?;
         Ok(payloads.into_iter().map(<[u8]>::to_vec).collect())
@@ -257,7 +264,7 @@ impl WireFrameBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`WireError::InvalidFormat`] if the buffer is too small to contain the count header, or if
     ///   a payload length prefix or the declared payload length extends past the end of the buffer.
@@ -294,7 +301,7 @@ impl WireFrameBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`WireError::Overflow`] if the total count exceeds [`u32::MAX`].
     fn increment_count(&mut self) -> Result<(), WireError> {
@@ -347,7 +354,7 @@ impl<'de> StreamDeserializer<'de> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`WireError::InvalidFormat`] if `data` is shorter than the 4-byte count header.
     pub fn new(data: &'de [u8]) -> Result<Self, WireError> {
@@ -379,7 +386,7 @@ impl<'de> StreamDeserializer<'de> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`WireError::InvalidFormat`] if:
     ///   * The buffer ends before the payload length prefix can be read.
@@ -470,9 +477,9 @@ impl<'de> serde::Deserializer<'de> for &mut StreamDeserializer<'de> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`serde::Serialize::serialize`]'s return values on failure if:
+/// * [`serde::Serialize::serialize`]'s errors, if:
 ///   * `value` is not a tuple, which [`TupleOutputSerializer`] rejects at runtime.
 ///   * [`WireFrameBuilder::append_serialize`] fails to frame an element.
 pub fn serialize_tuple<TupleType: serde::Serialize>(
@@ -491,9 +498,9 @@ pub fn serialize_tuple<TupleType: serde::Serialize>(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`WireFrameBuilder::unframe_payloads`]'s return values on failure.
+/// * [`WireFrameBuilder::unframe_payloads`]'s errors.
 pub fn unframe(buf: &[u8]) -> Result<Vec<Vec<u8>>, WireError> {
     WireFrameBuilder::unframe_payloads(buf)
 }

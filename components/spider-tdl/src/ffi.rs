@@ -127,9 +127,9 @@ impl<'borrow_lifetime> CCharArray<'borrow_lifetime> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`str::from_utf8`]'s return values on failure.
+    /// * [`str::from_utf8`]'s errors.
     pub const fn as_utf8(&self) -> Result<&'borrow_lifetime str, Utf8Error> {
         let bytes: &[u8] =
             unsafe { std::slice::from_raw_parts(self.pointer.cast::<u8>(), self.length) };
@@ -183,16 +183,17 @@ impl TaskExecutionResult {
     ///
     /// # Errors
     ///
-    /// Returns `Err(bytes)` if the result represented failure, where `bytes` is a msgpack-encoded
-    /// [`crate::TdlError`] produced inside the TDL package. The caller is responsible for decoding
-    /// it via [`rmp_serde::from_slice`].
+    /// ## Forwarded from values
+    ///
+    /// * The reclaimed buffer, if the result represented failure. It holds a msgpack-encoded
+    ///   [`crate::TdlError`] produced inside the TDL package, which the caller is responsible for
+    ///   decoding via [`rmp_serde::from_slice`].
     ///
     /// # Safety
     ///
     /// The caller must guarantee that `self.pointer` / `self.length` originated from a prior call
     /// to [`Self::from_outputs`] or [`Self::from_error`] in a component that shares this process's
     /// global allocator.
-    // yscope-linter: allow-item(DOC002): the error is a msgpack-serialized `TdlError` buffer
     pub fn into_result(self) -> Result<Vec<u8>, Vec<u8>> {
         // Prevent the destructor from running after we reconstruct the `Box`.
         let this = ManuallyDrop::new(self);
@@ -203,6 +204,8 @@ impl TaskExecutionResult {
             ))
         };
         let vec = boxed.into_vec();
+        // yscope-linter: allow(errors-doc-opaque): `vec` is the reclaimed buffer, which holds a
+        // msgpack-encoded `TdlError` when `is_error` is set
         if this.is_error { Err(vec) } else { Ok(vec) }
     }
 

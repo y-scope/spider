@@ -48,13 +48,13 @@ impl MariaDbStorageConnector {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`sqlx::pool::PoolOptions::connect_with`]'s return values on failure.
-    /// * Forwards [`create_tables`]'s return values on failure.
-    /// * Forwards [`sqlx::query::Query::execute`]'s return values on failure.
-    /// * Forwards [`bump_fence`]'s return values on failure.
-    /// * Forwards [`sqlx::query::QueryScalar::fetch_one`]'s return values on failure.
+    /// * [`sqlx::pool::PoolOptions::connect_with`]'s errors.
+    /// * [`create_tables`]'s errors.
+    /// * [`sqlx::query::Query::execute`]'s errors.
+    /// * [`bump_fence`]'s errors.
+    /// * [`sqlx::query::QueryScalar::fetch_one`]'s errors.
     pub async fn connect(config: &DatabaseConfig) -> Result<Self, DbError> {
         const SET_WAIT_TIMEOUT_QUERY: &str =
             formatcp!("SET SESSION wait_timeout = {SESSION_WAIT_TIMEOUT_SEC};");
@@ -175,11 +175,11 @@ const _: () = assert!(2 * UNPINGED_CONNECTION_MAX_LIFETIME_SEC < SESSION_WAIT_TI
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`sqlx::Pool::acquire`]'s return values on failure.
-/// * Forwards [`sqlx::query::Query::execute`]'s return values on failure.
-/// * Forwards `tx`'s return values on failure.
+/// * [`sqlx::Pool::acquire`]'s errors.
+/// * [`sqlx::query::Query::execute`]'s errors.
+/// * `tx`'s errors.
 async fn run_read_committed_tx<ReturnType, TransactionType>(
     pool: MySqlPool,
     tx: TransactionType,
@@ -220,11 +220,11 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`std::env::var`]'s return values on failure.
-    /// * Forwards [`str::parse`]'s return values on failure.
-    /// * Forwards [`DatabaseCredentials::from_env`]'s return values on failure.
+    /// * [`std::env::var`]'s errors.
+    /// * [`str::parse`]'s errors.
+    /// * [`DatabaseCredentials::from_env`]'s errors.
     pub(super) fn mariadb_config() -> anyhow::Result<DatabaseConfig> {
         Ok(DatabaseConfig {
             host: "localhost".to_owned(),
