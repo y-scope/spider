@@ -28,34 +28,6 @@ const MAX_CORRUPTIONS: usize = 3;
 /// The ID of the root of every generated tree.
 const ROOT_ID: u64 = 1;
 
-/// The default seed of the first generated tree.
-const BASE_SEED: u64 = 0x5eed;
-
-const ALL_STATES: [JobState; 8] = [
-    JobState::Ready,
-    JobState::Running,
-    JobState::BlockingOnChildren,
-    JobState::CommitReady,
-    JobState::CleanupReady,
-    JobState::Succeeded,
-    JobState::Failed,
-    JobState::Cancelled,
-];
-
-/// The states of a generated root, weighted towards trees with live children.
-const ROOT_STATES: [JobState; 10] = [
-    JobState::Ready,
-    JobState::Running,
-    JobState::BlockingOnChildren,
-    JobState::BlockingOnChildren,
-    JobState::BlockingOnChildren,
-    JobState::CommitReady,
-    JobState::CleanupReady,
-    JobState::Succeeded,
-    JobState::Failed,
-    JobState::Cancelled,
-];
-
 /// A job row of a generated tree.
 #[derive(Debug)]
 struct GeneratedRow {
@@ -147,6 +119,20 @@ impl Drop for SeedReporter {
 ///
 /// The tree's rows, by ID.
 fn generate_tree(rng: &mut StdRng) -> BTreeMap<u64, GeneratedRow> {
+    /// The states of a generated root, weighted towards trees with live children.
+    const ROOT_STATES: [JobState; 10] = [
+        JobState::Ready,
+        JobState::Running,
+        JobState::BlockingOnChildren,
+        JobState::BlockingOnChildren,
+        JobState::BlockingOnChildren,
+        JobState::CommitReady,
+        JobState::CleanupReady,
+        JobState::Succeeded,
+        JobState::Failed,
+        JobState::Cancelled,
+    ];
+
     let root_state = *ROOT_STATES.choose(rng).expect("there are root states");
     let mut rows = BTreeMap::from([(ROOT_ID, GeneratedRow::new(None, root_state, rng))]);
     add_generated_children(&mut rows, ROOT_ID, 0, rng);
@@ -223,6 +209,18 @@ fn add_generated_children(
 ///
 /// Panics if the IDs of `rows` are not `1` to the number of rows.
 fn corrupt(rows: &mut BTreeMap<u64, GeneratedRow>, rng: &mut StdRng) -> usize {
+    /// Every state of a job.
+    const ALL_STATES: [JobState; 8] = [
+        JobState::Ready,
+        JobState::Running,
+        JobState::BlockingOnChildren,
+        JobState::CommitReady,
+        JobState::CleanupReady,
+        JobState::Succeeded,
+        JobState::Failed,
+        JobState::Cancelled,
+    ];
+
     let num_rows = u64::try_from(rows.len()).expect("`usize` always fits in `u64`");
     let num_corruptions = rng.random_range(0..=MAX_CORRUPTIONS);
     for _ in 0..num_corruptions {
@@ -434,6 +432,9 @@ fn env_number(name: &str) -> Option<u64> {
 
 #[test]
 fn random_trees_keep_the_invariants_or_fail_as_a_whole() {
+    /// The default seed of the first generated tree.
+    const BASE_SEED: u64 = 0x5eed;
+
     if let Some(seed) = env_number("JOB_TREE_PROPERTY_SEED") {
         run_random_tree_case(seed, &mut CheckCoverage::default());
         return;
