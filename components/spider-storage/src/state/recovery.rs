@@ -2,6 +2,8 @@
 
 use spider_core::types::id::JobId;
 use spider_utils::shutdown::ShutdownHandle;
+use tokio::task::JoinError;
+use tokio::task::JoinSet;
 
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
@@ -80,9 +82,10 @@ impl<
 ///
 /// 1. Loads every recoverable job.
 /// 2. Groups the jobs into trees by their roots.
-/// 3. Recovers each tree (see [`recover_tree`]).
+/// 3. Recovers the trees in parallel, each in its own task (see [`recover_tree`]).
 ///
-/// The recovery is fail-fast: an error of any tree fails the whole recovery, and so the startup.
+/// The recovery is fail-fast: an error or a panic of any tree's recovery fails the whole recovery,
+/// and so the startup, and aborts the recoveries of the other trees.
 ///
 /// # Type Parameters
 ///
@@ -98,12 +101,14 @@ impl<
 ///
 /// Returns an error if:
 ///
+/// * [`CacheError::ServiceStopping`] if the task recovering a tree is cancelled.
+/// * [`InternalError::TreeRecoveryPanicked`] if the task recovering a tree panics.
 /// * Forwards [`InternalJobOrchestration::get_recoverable_jobs`]'s return values on failure.
 /// * Forwards [`recover_tree`]'s return values on failure.
 pub(super) async fn recover_trees<
-    InboundQueueSenderType: InboundQueueSender,
+    InboundQueueSenderType: InboundQueueSender + 'static,
     DbConnectorType: InternalJobOrchestration,
-    TaskInstancePoolConnectorType: TaskInstancePoolConnector,
+    TaskInstancePoolConnectorType: TaskInstancePoolConnector + 'static,
 >(
     db: &DbConnectorType,
     shutdown_handle: &ShutdownHandle,
@@ -115,19 +120,21 @@ pub(super) async fn recover_trees<
     StorageServerError,
 > {
     let contexts = db.get_recoverable_jobs().await?;
-    let mut recovered_trees = Vec::new();
+    let mut tree_recoveries = JoinSet::new();
     for tree in LoadedTree::group(contexts) {
-        recovered_trees.push(
-            recover_tree(
-                tree,
-                shutdown_handle,
-                inbound_queue_sender,
-                task_instance_pool_connector,
-                hooks,
-            )
-            .await?,
-        );
+        tree_recoveries.spawn(recover_tree(
+            tree,
+            shutdown_handle.clone(),
+            inbound_queue_sender.clone(),
+            task_instance_pool_connector.clone(),
+            hooks.clone(),
+        ));
     }
+    let mut recovered_trees = Vec::with_capacity(tree_recoveries.len());
+    while let Some(join_result) = tree_recoveries.join_next().await {
+        recovered_trees.push(join_result.map_err(recovery_join_error_to_cache_error)??);
+    }
+    recovered_trees.sort_unstable_by_key(|tree| tree.root_id().get());
     Ok(recovered_trees)
 }
 
@@ -157,17 +164,17 @@ async fn recover_tree<
     TaskInstancePoolConnectorType: TaskInstancePoolConnector,
 >(
     tree: LoadedTree,
-    shutdown_handle: &ShutdownHandle,
-    inbound_queue_sender: &InboundQueueSenderType,
-    task_instance_pool_connector: &TaskInstancePoolConnectorType,
-    hooks: &TestHooks,
+    shutdown_handle: ShutdownHandle,
+    inbound_queue_sender: InboundQueueSenderType,
+    task_instance_pool_connector: TaskInstancePoolConnectorType,
+    hooks: TestHooks,
 ) -> Result<
     RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
     StorageServerError,
 > {
     let structure = tree.rebuild_structure();
     let (root_id, contexts) = tree.into_parts();
-    let (tree_control_block, receivers) = TreeControlBlock::new(shutdown_handle.clone());
+    let (tree_control_block, receivers) = TreeControlBlock::new(shutdown_handle);
     let mut jcbs = Vec::with_capacity(contexts.len());
     for context in contexts {
         let (job_id, state, parent_id) = (
@@ -204,4 +211,75 @@ async fn recover_tree<
         jcbs,
         receivers,
     })
+}
+
+/// # Returns
+///
+/// The cache error of `join_error`, the failure of the task that recovers a tree:
+///
+/// * [`CacheError::ServiceStopping`] if the task was cancelled.
+/// * [`InternalError::TreeRecoveryPanicked`] if the task panicked.
+fn recovery_join_error_to_cache_error(join_error: JoinError) -> CacheError {
+    if join_error.is_cancelled() {
+        CacheError::ServiceStopping
+    } else {
+        InternalError::TreeRecoveryPanicked(join_error).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spider_core::job::JobState;
+    use spider_core::types::id::ResourceGroupId;
+
+    use super::*;
+    use crate::db::RecoverableJobContext;
+    use crate::job_submission::create_validated_submission;
+    use crate::state::test_utils::MockDbConnector;
+    use crate::state::test_utils::MockInboundQueueSender;
+    use crate::state::test_utils::MockTaskInstancePoolConnector;
+    use crate::state::test_utils::create_test_task_graph;
+    use crate::state::test_utils::create_test_task_graph_input;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn recovered_trees_are_returned_by_ascending_root_id() -> anyhow::Result<()> {
+        const NUM_TREES: u64 = 64;
+
+        let db = MockDbConnector::default();
+        for root_id in (1..=NUM_TREES).rev() {
+            let context = RecoverableJobContext::create(
+                JobId::from(root_id),
+                ResourceGroupId::random(),
+                JobState::Ready,
+                create_validated_submission(
+                    create_test_task_graph(),
+                    create_test_task_graph_input(),
+                ),
+                None,
+                None,
+                0,
+            )?;
+            db.recoverable_jobs
+                .lock()
+                .expect("the recoverable jobs' mutex should not be poisoned")
+                .push(context);
+        }
+
+        let recovered_trees = recover_trees(
+            &db,
+            &ShutdownHandle::new(),
+            &MockInboundQueueSender,
+            &MockTaskInstancePoolConnector,
+            &TestHooks::default(),
+        )
+        .await?;
+        assert_eq!(
+            recovered_trees
+                .iter()
+                .map(RecoveredJobTree::root_id)
+                .collect::<Vec<_>>(),
+            (1..=NUM_TREES).map(JobId::from).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
 }

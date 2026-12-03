@@ -165,6 +165,9 @@ pub enum InternalError {
         source: Box<CacheError>,
     },
 
+    #[error("recovering a job tree panicked: {0}")]
+    TreeRecoveryPanicked(JoinError),
+
     #[error(transparent)]
     WireError(#[from] WireError),
 
