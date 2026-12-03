@@ -33,6 +33,9 @@ pub struct RecoverableJobContext {
 
     /// The job's parent and its tree's root, or [`None`] for a root.
     lineage: Option<JobLineage>,
+
+    /// The job's depth in its tree, 0 for a root.
+    depth: u32,
 }
 
 impl RecoverableJobContext {
@@ -42,8 +45,8 @@ impl RecoverableJobContext {
     ///
     /// # Returns
     ///
-    /// The context of the job `id` in `state`, under the parent of `lineage` if it is a child, on
-    /// success.
+    /// The context of the job `id` in `state` at `depth` in its tree, under the parent of `lineage`
+    /// if it is a child, on success.
     ///
     /// # Errors
     ///
@@ -60,6 +63,7 @@ impl RecoverableJobContext {
         submission: ValidatedJobSubmission,
         outputs: Option<Vec<TaskOutput>>,
         lineage: Option<JobLineage>,
+        depth: u32,
     ) -> Result<Self, DbError> {
         let corrupted = |what: &str| DbError::CorruptedDbState(format!("job `{id}` {what}"));
         let task_graph = submission.task_graph();
@@ -93,6 +97,7 @@ impl RecoverableJobContext {
             state,
             submission,
             lineage,
+            depth,
         })
     }
 
@@ -115,6 +120,7 @@ impl RecoverableJobContext {
     /// * The job's state, with the data that the state needs.
     /// * The job's submission.
     /// * The job's parent and its tree's root, or [`None`] for a root.
+    /// * The job's depth in its tree, 0 for a root.
     #[must_use]
     pub fn into_parts(
         self,
@@ -124,6 +130,7 @@ impl RecoverableJobContext {
         RecoverableJobState,
         ValidatedJobSubmission,
         Option<JobLineage>,
+        u32,
     ) {
         (
             self.id,
@@ -131,6 +138,7 @@ impl RecoverableJobContext {
             self.state,
             self.submission,
             self.lineage,
+            self.depth,
         )
     }
 
@@ -227,8 +235,8 @@ impl JobStateUpdate {
     }
 }
 
-/// One child job row to insert in [`JobState::Running`] in a tree transition, under `parent_id` in
-/// the tree of `root_id`. Its compressed job submission is stored verbatim.
+/// One child job row to insert in [`JobState::Running`] in a tree transition, under `parent_id` at
+/// `depth` in the tree of `root_id`. Its compressed job submission is stored verbatim.
 ///
 /// # Type Parameters
 ///
@@ -237,6 +245,7 @@ impl JobStateUpdate {
 pub struct ChildJobInsertion<'buffer_lifetime> {
     pub parent_id: JobId,
     pub root_id: JobId,
+    pub depth: u32,
     pub resource_group_id: ResourceGroupId,
     pub compressed_job_submission: &'buffer_lifetime ValidatedCompressedJobSubmission,
 }
@@ -256,6 +265,7 @@ impl std::fmt::Debug for ChildJobInsertion<'_> {
         f.debug_struct("ChildJobInsertion")
             .field("parent_id", &self.parent_id)
             .field("root_id", &self.root_id)
+            .field("depth", &self.depth)
             .field("resource_group_id", &self.resource_group_id)
             .field(
                 "compressed_serialized_task_graph_size",
@@ -500,7 +510,7 @@ pub trait InternalJobOrchestration: Clone + Send + Sync {
     ///
     /// All persisted jobs in [`JobState::Ready`], [`JobState::Running`],
     /// [`JobState::BlockingOnChildren`], [`JobState::CommitReady`] or [`JobState::CleanupReady`],
-    /// each with its [`JobLineage`] if it is a child, on success.
+    /// each with its depth in its tree and, if it is a child, its [`JobLineage`], on success.
     ///
     /// # Errors
     ///
@@ -878,6 +888,7 @@ mod tests {
                 submission(),
                 Some(outputs()),
                 None,
+                0,
             )?;
             assert_eq!(context.state(), &expected_state, "state: {state}");
         }
@@ -938,6 +949,7 @@ mod tests {
                 submission,
                 outputs,
                 None,
+                0,
             )
             .err();
             assert!(

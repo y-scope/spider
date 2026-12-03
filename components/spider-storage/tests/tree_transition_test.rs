@@ -268,6 +268,7 @@ async fn child_insertions_return_their_ids_in_order_across_chunks() -> anyhow::R
                 .map(|job_submission| ChildJobInsertion {
                     parent_id,
                     root_id: parent_id,
+                    depth: 1,
                     resource_group_id,
                     compressed_job_submission: job_submission.compressed(),
                 })
@@ -277,7 +278,7 @@ async fn child_insertions_return_their_ids_in_order_across_chunks() -> anyhow::R
 
     let rows = sqlx::query(
         "SELECT `id`, `compressed_serialized_task_graph`, `compressed_serialized_job_inputs`, \
-         `parent_id`, `root_id`, `state` FROM `jobs` WHERE `id` <> ? ORDER BY `id`;",
+         `parent_id`, `root_id`, `depth`, `state` FROM `jobs` WHERE `id` <> ? ORDER BY `id`;",
     )
     .bind(parent_id)
     .fetch_all(&pool)
@@ -314,9 +315,10 @@ async fn child_insertions_return_their_ids_in_order_across_chunks() -> anyhow::R
             (
                 row.get::<Option<JobId>, _>("parent_id"),
                 row.get::<Option<JobId>, _>("root_id"),
+                row.get::<u32, _>("depth"),
                 row.get::<JobState, _>("state"),
             ),
-            (Some(parent_id), Some(parent_id), JobState::Running)
+            (Some(parent_id), Some(parent_id), 1, JobState::Running)
         );
     }
     assert_eq!(
@@ -372,6 +374,7 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
                     let child_insertion = ChildJobInsertion {
                         parent_id: *parent_id,
                         root_id: *parent_id,
+                        depth: 1,
                         resource_group_id,
                         compressed_job_submission: job_submission.compressed(),
                     };
@@ -401,7 +404,7 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
 
     let mut expected_recoverable_jobs: Vec<_> = parent_ids
         .iter()
-        .map(|parent_id| (*parent_id, JobState::BlockingOnChildren, None))
+        .map(|parent_id| (*parent_id, JobState::BlockingOnChildren, None, 0))
         .collect();
     let mut expected_num_children: BTreeMap<(u64, &str), u64> = BTreeMap::new();
     for (index, child_id) in child_ids.iter().enumerate() {
@@ -412,7 +415,7 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
                 parent_id,
                 root_id: parent_id,
             };
-            expected_recoverable_jobs.push((*child_id, state, Some(lineage)));
+            expected_recoverable_jobs.push((*child_id, state, Some(lineage), 1));
         }
         *expected_num_children
             .entry((parent_id.get(), state.as_str()))
@@ -443,7 +446,7 @@ async fn recoverable_jobs_carry_their_tree_and_child_rows_are_counted_by_state_a
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
-async fn a_grandchild_carries_its_parent_and_root_and_a_childs_children_are_counted()
+async fn a_grandchild_carries_its_parent_root_and_depth_and_a_childs_children_are_counted()
 -> anyhow::Result<()> {
     let isolated_test_db = IsolatedTestDb::create().await;
     let config = isolated_test_db.config();
@@ -466,16 +469,17 @@ async fn a_grandchild_carries_its_parent_and_root_and_a_childs_children_are_coun
             .collect()
     };
     let job_submission = submission_with_input(&[1]);
-    let child_insertion = |parent_id| ChildJobInsertion {
+    let child_insertion = |parent_id, depth| ChildJobInsertion {
         parent_id,
         root_id,
+        depth,
         resource_group_id,
         compressed_job_submission: job_submission.compressed(),
     };
     let child_ids = storage
         .apply_tree_transition(TreeTransition {
             updates: blocking_updates(&[root_id]),
-            child_insertions: vec![child_insertion(root_id); 2],
+            child_insertions: vec![child_insertion(root_id, 1); 2],
         })
         .await?;
     let grandchild_ids = storage
@@ -483,7 +487,7 @@ async fn a_grandchild_carries_its_parent_and_root_and_a_childs_children_are_coun
             updates: blocking_updates(&child_ids),
             child_insertions: [child_ids[0], child_ids[0], child_ids[0], child_ids[1]]
                 .into_iter()
-                .map(child_insertion)
+                .map(|parent_id| child_insertion(parent_id, 2))
                 .collect(),
         })
         .await?;
@@ -495,15 +499,16 @@ async fn a_grandchild_carries_its_parent_and_root_and_a_childs_children_are_coun
         .await?;
 
     let lineage = |parent_id| Some(JobLineage { parent_id, root_id });
+    let (blocking, running) = (JobState::BlockingOnChildren, JobState::Running);
     assert_eq!(
         recoverable_jobs(&storage).await?,
         vec![
-            (root_id, JobState::BlockingOnChildren, None),
-            (child_ids[0], JobState::BlockingOnChildren, lineage(root_id)),
-            (child_ids[1], JobState::BlockingOnChildren, lineage(root_id)),
-            (grandchild_ids[0], JobState::Running, lineage(child_ids[0])),
-            (grandchild_ids[1], JobState::Running, lineage(child_ids[0])),
-            (grandchild_ids[3], JobState::Running, lineage(child_ids[1])),
+            (root_id, blocking, None, 0),
+            (child_ids[0], blocking, lineage(root_id), 1),
+            (child_ids[1], blocking, lineage(root_id), 1),
+            (grandchild_ids[0], running, lineage(child_ids[0]), 2),
+            (grandchild_ids[1], running, lineage(child_ids[0]), 2),
+            (grandchild_ids[3], running, lineage(child_ids[1]), 2),
         ]
     );
 
@@ -570,6 +575,7 @@ async fn a_child_insertion_over_the_row_payload_is_too_large_and_writes_nothing(
                 .map(|job_submission| ChildJobInsertion {
                     parent_id,
                     root_id: parent_id,
+                    depth: 1,
                     resource_group_id,
                     compressed_job_submission: job_submission.compressed(),
                 })
@@ -628,8 +634,8 @@ async fn register_jobs(
 
 /// # Returns
 ///
-/// The ID, the state and the lineage of each recoverable job of `storage`, by ascending ID, on
-/// success.
+/// The ID, the state, the lineage and the depth of each recoverable job of `storage`, by ascending
+/// ID, on success.
 ///
 /// # Errors
 ///
@@ -638,14 +644,14 @@ async fn register_jobs(
 /// * Forwards [`InternalJobOrchestration::get_recoverable_jobs`]'s return values on failure.
 async fn recoverable_jobs(
     storage: &MariaDbStorageConnector,
-) -> Result<Vec<(JobId, JobState, Option<JobLineage>)>, DbError> {
-    let mut recoverable_jobs: Vec<(JobId, JobState, Option<JobLineage>)> = storage
+) -> Result<Vec<(JobId, JobState, Option<JobLineage>, u32)>, DbError> {
+    let mut recoverable_jobs: Vec<(JobId, JobState, Option<JobLineage>, u32)> = storage
         .get_recoverable_jobs()
         .await?
         .into_iter()
         .map(|context| {
-            let (id, _, state, _, lineage) = context.into_parts();
-            (id, state.job_state(), lineage)
+            let (id, _, state, _, lineage, depth) = context.into_parts();
+            (id, state.job_state(), lineage, depth)
         })
         .collect();
     recoverable_jobs.sort_by_key(|(job_id, ..)| job_id.get());

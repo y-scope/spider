@@ -149,7 +149,7 @@ impl<
                 id,
                 owner_id: parent_jcb.owner_id,
                 parent_id: Some(parent_jcb.id),
-                depth: parent_jcb.depth + 1,
+                depth: parent.child_depth(),
                 child_job_quota: ChildJobQuota::default(),
                 hooks: parent_jcb.hooks.clone(),
                 tree: parent_jcb.tree.clone(),
@@ -161,7 +161,8 @@ impl<
     }
 
     /// Recovers a job control block from the given recoverable job context (assumed to be returned
-    /// from persistent storage), as a job under the context's parent at `depth` in `tree`.
+    /// from persistent storage), as a job under the context's parent at the context's depth in
+    /// `tree`.
     ///
     /// # NOTE
     ///
@@ -179,13 +180,12 @@ impl<
     /// * Forwards [`TaskGraph::create`]'s return values on failure.
     pub async fn recover(
         recoverable_job_context: RecoverableJobContext,
-        depth: u32,
         inbound_queue_sender: InboundQueueSenderType,
         task_instance_pool_connector: TaskInstancePoolConnectorType,
         hooks: TestHooks,
         tree: TreeControlBlock,
     ) -> Result<Self, CacheError> {
-        let (id, resource_group_id, recoverable_state, submission, lineage) =
+        let (id, resource_group_id, recoverable_state, submission, lineage, depth) =
             recoverable_job_context.into_parts();
         let state = recoverable_state.job_state();
         let (num_incomplete_tasks, task_graph) = match recoverable_state {
@@ -693,6 +693,14 @@ impl<
 
     /// # Returns
     ///
+    /// The depth of the job's children in its tree.
+    #[must_use]
+    pub(crate) fn child_depth(&self) -> u32 {
+        self.inner.depth + 1
+    }
+
+    /// # Returns
+    ///
     /// The job as a node of its tree, without an active child: its state, its parent and whether it
     /// has a commit task and a cleanup task.
     pub(crate) async fn tree_node(&self) -> TreeNode {
@@ -822,7 +830,7 @@ impl<
         reported_children: ReportedChildren,
     ) -> Result<PreparedChildren<'_>, CacheError> {
         let jcb = &self.inner;
-        let child_depth = jcb.depth + 1;
+        let child_depth = self.child_depth();
         if child_depth > MAX_DEPTH {
             return Err(ReportRejection::TooDeep {
                 depth: child_depth,
@@ -2177,11 +2185,11 @@ mod tests {
                 parent_id: PARENT_ID,
                 root_id: JOB_ID,
             }),
+            DEPTH,
         )?;
         let (tree, _receivers) = TreeControlBlock::new(ShutdownHandle::new());
         let jcb = SharedJobControlBlock::recover(
             context,
-            DEPTH,
             MockInboundQueueSender,
             MockTaskInstancePoolConnector,
             TestHooks::default(),

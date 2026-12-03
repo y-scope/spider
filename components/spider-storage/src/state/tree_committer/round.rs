@@ -237,8 +237,8 @@ impl<
     ///
     /// The database insertions of the children that the registering events of `round` carry, in the
     /// order of [`PlannedRound::registered_child_sets`] and, within each event, in order. Each
-    /// child is inserted under its registering job, in the committer's tree and in the registering
-    /// job's resource group.
+    /// child is inserted under its registering job, one level below it in the committer's tree, and
+    /// in the registering job's resource group.
     fn child_insertions<'round_lifetime>(
         &self,
         round: &'round_lifetime PlannedRound<'_>,
@@ -247,10 +247,12 @@ impl<
         round
             .registered_child_sets()
             .flat_map(|(parent_id, children)| {
-                let resource_group_id = self.jcb(parent_id).owner_id();
+                let parent = self.jcb(parent_id);
+                let (depth, resource_group_id) = (parent.child_depth(), parent.owner_id());
                 children.iter().map(move |child| ChildJobInsertion {
                     parent_id,
                     root_id,
+                    depth,
                     resource_group_id,
                     compressed_job_submission: child.submission(),
                 })

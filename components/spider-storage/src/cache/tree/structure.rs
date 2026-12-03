@@ -221,31 +221,6 @@ impl TreeStructure {
         nodes.into_iter()
     }
 
-    /// # Returns
-    ///
-    /// The depth of the tree's job `job_id`, or [`None`] if the job is not in the tree. The root's
-    /// depth is 0, and every other job's depth is its parent's depth plus 1. A parent that is not
-    /// in the tree, or whose ID is not below its child's, counts as depth 0. In a consistent tree,
-    /// only a terminal parent is not in the tree, and a job under it can't register children, so
-    /// its depth bounds nothing. Any other such parent comes from a corrupted database.
-    #[must_use]
-    pub(crate) fn depth(&self, job_id: JobId) -> Option<u32> {
-        let mut node = self.nodes.get(&job_id)?;
-        let mut node_id = job_id;
-        let mut depth = 0;
-        while let Some(parent_id) = node.parent {
-            depth += 1;
-            match self.nodes.get(&parent_id) {
-                Some(parent) if parent_id.get() < node_id.get() => {
-                    node = parent;
-                    node_id = parent_id;
-                }
-                _ => break,
-            }
-        }
-        Some(depth)
-    }
-
     /// Factory function.
     ///
     /// Rebuilds the structure of the tree rooted at `root_id` from `rows`, the rows of its jobs:
@@ -614,41 +589,6 @@ mod tests {
             ]
         );
         assert_eq!(structure.root_id(), ROOT_ROW.id);
-    }
-
-    #[test]
-    fn a_depth_counts_the_ancestors_up_to_the_root_or_to_a_parent_that_is_not_in_the_tree() {
-        let structure = TreeStructure::from_rows(
-            ROOT_ROW.id,
-            [
-                ROOT_ROW,
-                row(2, 1, JobState::BlockingOnChildren),
-                row(3, 2, JobState::BlockingOnChildren),
-                row(4, 3, JobState::Running),
-                row(6, 5, JobState::BlockingOnChildren),
-                row(7, 6, JobState::Running),
-                row(8, 9, JobState::Running),
-                row(9, 8, JobState::Running),
-            ]
-            .iter(),
-        );
-        let depths: Vec<(u64, Option<u32>)> = (1..=9)
-            .map(|job_id| (job_id, structure.depth(JobId::from(job_id))))
-            .collect();
-        assert_eq!(
-            depths,
-            [
-                (1, Some(0)),
-                (2, Some(1)),
-                (3, Some(2)),
-                (4, Some(3)),
-                (5, None),
-                (6, Some(1)),
-                (7, Some(2)),
-                (8, Some(1)),
-                (9, Some(2)),
-            ]
-        );
     }
 
     #[test]

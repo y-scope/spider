@@ -619,7 +619,7 @@ async fn insert_child_job_rows(
     chunk: &[ChildJobInsertion<'_>],
 ) -> Result<Vec<JobId>, DbError> {
     const INSERT_PREFIX: &str = formatcp!(
-        "INSERT INTO `{table}` (`resource_group_id`, `parent_id`, `root_id`, `state`, \
+        "INSERT INTO `{table}` (`resource_group_id`, `parent_id`, `root_id`, `depth`, `state`, \
          `compressed_serialized_task_graph`, `compressed_serialized_job_inputs`) ",
         table = JOBS_TABLE_NAME,
     );
@@ -629,6 +629,7 @@ async fn insert_child_job_rows(
         row.push_bind(insertion.resource_group_id)
             .push_bind(insertion.parent_id)
             .push_bind(insertion.root_id)
+            .push_bind(insertion.depth)
             .push_bind(JobState::Running)
             .push_bind(
                 insertion
@@ -876,6 +877,7 @@ mod tests {
             .map(|parent_id| ChildJobInsertion {
                 parent_id: JobId::from(parent_id),
                 root_id: JobId::from(1),
+                depth: 1,
                 resource_group_id: ResourceGroupId::random(),
                 compressed_job_submission: child.submission(),
             })
@@ -909,6 +911,7 @@ mod tests {
             .map(|parent_id| ChildJobInsertion {
                 parent_id: JobId::from(parent_id),
                 root_id: JobId::from(1),
+                depth: 1,
                 resource_group_id: ResourceGroupId::random(),
                 compressed_job_submission: child.submission(),
             })
@@ -972,6 +975,7 @@ mod tests {
                 child_insertions: vec![ChildJobInsertion {
                     parent_id,
                     root_id: parent_id,
+                    depth: 1,
                     resource_group_id,
                     compressed_job_submission: oversized.submission(),
                 }],

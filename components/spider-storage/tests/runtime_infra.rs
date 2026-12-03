@@ -935,25 +935,14 @@ impl TestEnv {
     ///
     /// Panics if the query fails.
     pub async fn child_rows(&self, parent_id: JobId) -> Vec<ChildRow> {
-        sqlx::query_as::<_, (JobId, Option<JobId>, Option<JobId>, JobState, Vec<u8>)>(
-            "SELECT `id`, `parent_id`, `root_id`, `state`, `compressed_serialized_task_graph` \
-             FROM `jobs` WHERE `parent_id` = ? ORDER BY `id`;",
+        sqlx::query_as::<_, ChildRow>(
+            "SELECT `id`, `parent_id`, `root_id`, `depth`, `state`, \
+             `compressed_serialized_task_graph` FROM `jobs` WHERE `parent_id` = ? ORDER BY `id`;",
         )
         .bind(parent_id)
         .fetch_all(&self.pool)
         .await
         .expect("the child row query should succeed")
-        .into_iter()
-        .map(
-            |(id, parent_id, root_id, state, compressed_serialized_task_graph)| ChildRow {
-                id,
-                parent_id,
-                root_id,
-                state,
-                compressed_serialized_task_graph,
-            },
-        )
-        .collect()
     }
 
     /// # Returns
@@ -1178,11 +1167,12 @@ impl TestEnv {
 }
 
 /// A row of the `jobs` table that has a parent.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct ChildRow {
     pub id: JobId,
     pub parent_id: Option<JobId>,
     pub root_id: Option<JobId>,
+    pub depth: u32,
     pub state: JobState,
     pub compressed_serialized_task_graph: Vec<u8>,
 }

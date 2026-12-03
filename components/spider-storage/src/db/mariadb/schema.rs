@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS `{JOBS_TABLE_NAME}` (
   `num_retries` INT UNSIGNED NOT NULL DEFAULT 0,
   `parent_id` BIGINT UNSIGNED DEFAULT NULL,
   `root_id` BIGINT UNSIGNED DEFAULT NULL,
+  `depth` INT UNSIGNED NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
   INDEX `job_state` (`state`),
   INDEX `job_parent` (`parent_id`),

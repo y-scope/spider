@@ -83,8 +83,8 @@ pub(super) const fn lineage(parent_id: u64, root_id: u64) -> JobLineage {
 
 /// # Returns
 ///
-/// The context of the loaded job `id` in `state`, under the parent of `lineage` if it is a child,
-/// with empty outputs and a submission without a commit task or a cleanup task.
+/// The context of the loaded job `id` in `state` at depth 0, under the parent of `lineage` if it is
+/// a child, with empty outputs and a submission without a commit task or a cleanup task.
 ///
 /// # Panics
 ///
@@ -101,6 +101,7 @@ pub(super) fn context(
         create_validated_submission(create_test_task_graph(), create_test_task_graph_input()),
         Some(Vec::new()),
         lineage,
+        0,
     )
     .expect("the job's context should be valid")
 }

@@ -134,9 +134,8 @@ pub(super) async fn recover_trees<
 /// Recovers `tree` from the contexts of its loaded jobs:
 ///
 /// 1. Rebuilds the tree's structure (see [`LoadedTree::rebuild_structure`]).
-/// 2. Recovers the control block of each loaded job, under the job's parent at its depth in the
-///    structure (see [`TreeStructure::depth`]), with its job-level events going to a new control
-///    block of the tree.
+/// 2. Recovers the control block of each loaded job, under the job's parent at its loaded depth,
+///    with its job-level events going to a new control block of the tree.
 ///
 /// # Type Parameters
 ///
@@ -151,7 +150,6 @@ pub(super) async fn recover_trees<
 ///
 /// Returns an error if:
 ///
-/// * [`InternalError::JobNotFound`] if a loaded job is not in the tree's rebuilt structure.
 /// * [`InternalError::JobRecoveryFailure`] if [`SharedJobControlBlock::recover`] fails to recover a
 ///   job's control block.
 async fn recover_tree<
@@ -177,12 +175,8 @@ async fn recover_tree<
             context.state().job_state(),
             context.lineage().map(|lineage| lineage.parent_id),
         );
-        let depth = structure
-            .depth(job_id)
-            .ok_or(CacheError::Internal(InternalError::JobNotFound(job_id)))?;
         let jcb = SharedJobControlBlock::recover(
             context,
-            depth,
             inbound_queue_sender.clone(),
             task_instance_pool_connector.clone(),
             hooks.clone(),
@@ -200,7 +194,7 @@ async fn recover_tree<
             job_id = ? job_id,
             job_state = ? state,
             parent_id = ? parent_id,
-            depth = depth,
+            depth = jcb.depth(),
             "Job recovered.",
         );
         jcbs.push(jcb);

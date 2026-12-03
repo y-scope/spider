@@ -295,8 +295,8 @@ impl InternalJobOrchestration for MariaDbStorageConnector {
     async fn get_recoverable_jobs(&self) -> Result<Vec<RecoverableJobContext>, DbError> {
         const SELECT_QUERY: &str = formatcp!(
             "SELECT `id`, `resource_group_id`, `state`, `compressed_serialized_task_graph`, \
-             `compressed_serialized_job_inputs`, `serialized_job_outputs`, `parent_id`, `root_id` \
-             FROM `{table}` WHERE `state` IN \
+             `compressed_serialized_job_inputs`, `serialized_job_outputs`, `parent_id`, \
+             `root_id`, `depth` FROM `{table}` WHERE `state` IN \
              ('{ready_state}','{running_state}','{blocking_on_children_state}','\
              {commit_ready_state}','{cleanup_ready_state}');",
             table = JOBS_TABLE_NAME,
@@ -395,6 +395,7 @@ struct RecoverableJobRowProjection {
     serialized_job_outputs: Option<Vec<u8>>,
     parent_id: Option<JobId>,
     root_id: Option<JobId>,
+    depth: u32,
 }
 
 impl TryFrom<RecoverableJobRowProjection> for RecoverableJobContext {
@@ -451,6 +452,7 @@ impl TryFrom<RecoverableJobRowProjection> for RecoverableJobContext {
             submission,
             outputs,
             lineage,
+            row.depth,
         )
     }
 }
@@ -493,8 +495,8 @@ mod tests {
 
     /// # Returns
     ///
-    /// The row of the job [`JOB_ID`] in `state` under the job 2 in the tree of the job 1, with
-    /// [`outputs`], and with a commit task and a cleanup task.
+    /// The row of the job [`JOB_ID`] in `state` under the job 2 at depth 2 in the tree of the job
+    /// 1, with [`outputs`], and with a commit task and a cleanup task.
     ///
     /// # Panics
     ///
@@ -518,20 +520,23 @@ mod tests {
             ),
             parent_id: Some(JobId::from(2)),
             root_id: Some(JobId::from(1)),
+            depth: 2,
         }
     }
 
     #[test]
     fn a_row_is_parsed_into_its_lineage_and_the_data_that_its_state_needs() -> anyhow::Result<()> {
-        for (description, row, expected_lineage, expected_state) in [
+        for (description, row, expected_lineage, expected_depth, expected_state) in [
             (
                 "a running root",
                 RecoverableJobRowProjection {
                     parent_id: None,
                     root_id: None,
+                    depth: 0,
                     ..row(JobState::Running)
                 },
                 None,
+                0,
                 RecoverableJobState::Running,
             ),
             (
@@ -540,9 +545,11 @@ mod tests {
                     parent_id: None,
                     root_id: None,
                     serialized_job_outputs: None,
+                    depth: 0,
                     ..row(JobState::Ready)
                 },
                 None,
+                0,
                 RecoverableJobState::Ready,
             ),
             (
@@ -552,6 +559,7 @@ mod tests {
                     parent_id: JobId::from(2),
                     root_id: JobId::from(1),
                 }),
+                2,
                 RecoverableJobState::BlockingOnChildren { outputs: outputs() },
             ),
             (
@@ -561,16 +569,18 @@ mod tests {
                     parent_id: JobId::from(2),
                     root_id: JobId::from(1),
                 }),
+                2,
                 RecoverableJobState::CommitReady {
                     commit_task: termination_task("commit"),
                     outputs: outputs(),
                 },
             ),
         ] {
-            let (id, _, state, _, lineage) = RecoverableJobContext::try_from(row)?.into_parts();
+            let (id, _, state, _, lineage, depth) =
+                RecoverableJobContext::try_from(row)?.into_parts();
             assert_eq!(
-                (id, lineage, state),
-                (JOB_ID, expected_lineage, expected_state),
+                (id, lineage, depth, state),
+                (JOB_ID, expected_lineage, expected_depth, expected_state),
                 "{description}"
             );
         }
