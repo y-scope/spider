@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-_MARIADB_IMAGE = "mariadb:latest"
+_DEFAULT_MARIADB_IMAGE = "mariadb:latest"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -30,10 +30,22 @@ def main() -> int:
         help="The name of the started MariaDB Docker container (default: %(default)s)",
     )
     parser.add_argument(
+        "--image",
+        type=str,
+        default=_DEFAULT_MARIADB_IMAGE,
+        help="The MariaDB image to start the container from (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--publish-ip",
+        type=str,
+        default="127.0.0.1",
+        help="The host IP to expose MariaDB on (default: %(default)s)",
+    )
+    parser.add_argument(
         "--port",
         type=int,
         default=3306,
-        help="The port to expose MariaDB on (default: %(default)d)",
+        help="The port to expose MariaDB on, or 0 to let Docker choose one (default: %(default)d)",
     )
     parser.add_argument(
         "--username",
@@ -75,10 +87,10 @@ def main() -> int:
         logger.info("Container %s already exists.", args.name)
         return 1
 
-    logger.info("Starting MariaDB container %s on port %d.", args.name, args.port)
-    logger.info("Pulling latest Mariadb image.")
+    logger.info("Starting MariaDB container %s on %s:%d.", args.name, args.publish_ip, args.port)
+    logger.info("Pulling MariaDB image %s.", args.image)
     result = subprocess.run(
-        [docker_executable, "pull", _MARIADB_IMAGE],
+        [docker_executable, "pull", args.image],
         capture_output=True,
         text=True,
         check=False,
@@ -86,7 +98,7 @@ def main() -> int:
     if result.returncode != 0:
         logger.error("Failed to pull MariaDB image:\n%s", result.stderr)
         return result.returncode
-    logger.info("Successfully pulled latest MariaDB image.")
+    logger.info("Successfully pulled MariaDB image %s.", args.image)
 
     mariadb_start_cmd = [
         docker_executable,
@@ -104,8 +116,8 @@ def main() -> int:
         "-e",
         f"MARIADB_ROOT_PASSWORD={args.password}",
         "-p",
-        f"{args.port}:3306",
-        _MARIADB_IMAGE,
+        f"{args.publish_ip}:{args.port}:3306",
+        args.image,
     ]
 
     result = subprocess.run(

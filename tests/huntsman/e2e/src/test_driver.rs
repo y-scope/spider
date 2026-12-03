@@ -106,6 +106,23 @@ impl SpiderTestDriver {
         result
     }
 
+    /// Returns a client of the Spider deployment the driver runs its scenarios on.
+    ///
+    /// # Returns
+    ///
+    /// A clone of the driver's client on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if:
+    ///
+    /// * Forwards [`Self::instance`]'s return values on failure.
+    pub async fn client() -> anyhow::Result<SpiderClient> {
+        let driver = Self::instance().await?;
+        let client = driver.client.read().await.clone();
+        Ok(client)
+    }
+
     /// Returns the process-wide driver instance, initializing it on first access.
     ///
     /// # Returns

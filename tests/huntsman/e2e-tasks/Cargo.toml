@@ -1,0 +1,24 @@
+[package]
+name = "e2e-tasks"
+version = { workspace = true }
+edition = { workspace = true }
+publish = false
+
+[lib]
+# `cdylib` is what the task executor loads; `rlib` lets the e2e driver reuse the types and the job
+# builders.
+crate-type = ["cdylib", "rlib"]
+name = "e2e_tasks"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+const_format = { workspace = true }
+non-empty-string = { workspace = true }
+rmp-serde = { workspace = true }
+serde = { workspace = true }
+spider-core = { workspace = true }
+spider-derive = { workspace = true }
+spider-tdl = { workspace = true, features = ["derive"] }
+sqlx = { workspace = true, features = ["runtime-tokio"] }
+tokio = { workspace = true, features = ["rt", "time"] }
