@@ -70,11 +70,11 @@ impl Parse for TaskAttr {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`validate_no_self`]'s return values on failure.
-/// * Forwards [`validate_has_parameters`]'s return values on failure.
-/// * Forwards [`extract_return_type`]'s return values on failure.
+/// * [`validate_no_self`]'s errors.
+/// * [`validate_has_parameters`]'s errors.
+/// * [`extract_return_type`]'s errors.
 pub fn expand(attr: &TaskAttr, func: &ItemFn) -> syn::Result<TokenStream> {
     validate_no_self(func)?;
     validate_has_parameters(func)?;
@@ -225,9 +225,10 @@ fn build_task_body_wrapper(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
-/// * [`syn::Error`] if any parameter is a `self` receiver.
+/// * [`syn::Error`] returned from [`syn::Error::new_spanned`] if any parameter is a `self`
+///   receiver.
 fn validate_no_self(func: &ItemFn) -> syn::Result<()> {
     for arg in &func.sig.inputs {
         if let FnArg::Receiver(receiver) = arg {
@@ -244,9 +245,10 @@ fn validate_no_self(func: &ItemFn) -> syn::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
-/// * [`syn::Error`] if the function doesn't have parameters.
+/// * [`syn::Error`] returned from [`syn::Error::new_spanned`] if the function doesn't have
+///   parameters.
 fn validate_has_parameters(func: &ItemFn) -> syn::Result<()> {
     if func.sig.inputs.is_empty() {
         return Err(syn::Error::new_spanned(
@@ -272,9 +274,9 @@ fn validate_has_parameters(func: &ItemFn) -> syn::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
-/// * [`syn::Error`] if:
+/// * [`syn::Error`] returned from [`syn::Error::new_spanned`] if:
 ///   * The function has no return type.
 ///   * The return type is not a path expression (e.g., a tuple or reference).
 ///   * The return type's last path segment is not `Result`.

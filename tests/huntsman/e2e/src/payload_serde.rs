@@ -18,9 +18,9 @@ use spider_core::types::io::TaskOutput;
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`rmp_serde::from_slice`]'s return values on failure.
+/// * [`rmp_serde::from_slice`]'s errors.
 pub fn decode_output<T: DeserializeOwned>(output: &TaskOutput) -> anyhow::Result<T> {
     Ok(rmp_serde::from_slice(output)?)
 }

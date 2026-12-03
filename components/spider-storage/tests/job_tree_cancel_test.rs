@@ -669,15 +669,20 @@ impl TestEnv {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`TaskOutputsSerializer::from_tuple`]'s return values on failure.
-    /// * Forwards [`TaskOutputsSerializer::deserialize`]'s return values on failure.
-    /// * Forwards [`ServiceState::succeed_commit_task_instance`]'s return values on failure.
-    /// * Forwards [`ServiceState::cancel_job`]'s return values on failure.
-    /// * Forwards [`ServiceState::succeed_task_instance`]'s return values on failure.
-    /// * Forwards [`ServiceState::get_job_outputs`]'s return values on failure.
-    /// * Forwards [`ServiceState::succeed_cleanup_task_instance`]'s return values on failure.
+    /// * [`TaskOutputsSerializer::from_tuple`]'s errors.
+    /// * [`TaskOutputsSerializer::deserialize`]'s errors.
+    /// * [`ServiceState::succeed_task_instance`]'s errors.
+    /// * [`ServiceState::get_job_outputs`]'s errors.
+    /// * [`ServiceState::succeed_cleanup_task_instance`]'s errors.
+    ///
+    /// ## Forwarded from values
+    ///
+    /// * [`ServiceState::succeed_commit_task_instance`]'s errors, from the commit that
+    ///   [`Self::race_root_commit`] runs, if the commit is planned first.
+    /// * [`ServiceState::cancel_job`]'s errors, from the cancel that [`Self::race_root_commit`]
+    ///   runs, if the commit is not planned first.
     ///
     /// # Panics
     ///
@@ -724,6 +729,8 @@ impl TestEnv {
         let (commit, cancel) = self.race_root_commit(job_id, race).await;
 
         if race.is_commit_first() {
+            // yscope-linter: allow(errors-doc-opaque): the commit's errors are documented under
+            // `Forwarded from values`
             assert_eq!(commit?, JobState::Succeeded, "{what}: the commit");
             assert_stale(
                 &cancel,
@@ -739,6 +746,8 @@ impl TestEnv {
             return Ok(());
         }
 
+        // yscope-linter: allow(errors-doc-opaque): the cancel's errors are documented under
+        // `Forwarded from values`
         assert_eq!(cancel?, cancelled_state, "{what}: the cancel");
         let expected_stale = match race {
             RootCommitRace::SameRoundCommitFirst

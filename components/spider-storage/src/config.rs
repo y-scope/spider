@@ -97,9 +97,10 @@ impl DatabaseCredentials {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`CredentialsError::MissingEnvVar`] if either environment variable is unset.
+    /// * [`std::env::var`]'s errors, as [`CredentialsError::MissingEnvVar`], if either environment
+    ///   variable is unset or not valid Unicode.
     pub fn from_env() -> Result<Self, CredentialsError> {
         let username = std::env::var(DB_USERNAME_ENV)
             .map_err(|_| CredentialsError::MissingEnvVar(DB_USERNAME_ENV))?;
@@ -196,9 +197,9 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`serde_json::from_value`]'s return values on failure.
+    /// * [`serde_json::from_value`]'s errors.
     ///
     /// # Panics
     ///

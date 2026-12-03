@@ -35,16 +35,19 @@ impl GrpcLivenessClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`LivenessResponseError::Transport`] if tonic cannot create or connect to the endpoint.
+    /// * [`ConnectionPool::connect`]'s errors, as [`LivenessResponseError::Transport`], if a
+    ///   connection to `endpoint` fails to establish.
     pub async fn connect(
         endpoint: Endpoint,
         pool_size: NonZeroUsize,
     ) -> Result<Self, LivenessResponseError> {
-        let connection_pool = ConnectionPool::connect(endpoint, pool_size, |channel| {
-            ExecutionManagerLivenessServiceClient::new(channel)
-        })
+        let connection_pool = ConnectionPool::connect(
+            endpoint,
+            pool_size,
+            ExecutionManagerLivenessServiceClient::new,
+        )
         .await
         .map_err(to_transport_error)?;
 

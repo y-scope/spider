@@ -169,12 +169,15 @@ impl RgSchedulingState {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`MakeAssignmentError::NoTask`] if the group has nothing left to schedule.
     /// * [`MakeAssignmentError::DispatchQueueFull`] if the group's queue occupancy has reached the
     ///   admission threshold.
-    /// * Forwards [`Self::publish`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::publish`]'s errors.
     pub(super) fn try_make_assignment(
         &mut self,
         free: usize,
@@ -339,10 +342,11 @@ impl RgSchedulingState {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`MakeAssignmentError::DispatchQueueClosed`] if [`RgDispatchQueueWriter::try_send`]
-    ///   rejects the assignment.
+    /// * [`RgDispatchQueueWriter::try_send`]'s errors, as
+    ///   [`MakeAssignmentError::DispatchQueueClosed`], if the group's dispatch queue or the
+    ///   broadcast queue is closed.
     fn publish(
         &self,
         job_id: JobId,
@@ -436,9 +440,9 @@ mod tests {
         ///
         /// # Errors
         ///
-        /// Returns an error if:
+        /// ## Forwarded from calls
         ///
-        /// * Forwards [`make_job_entry`]'s return values on failure.
+        /// * [`make_job_entry`]'s errors.
         fn add_job(&mut self, job_id: JobId, num_tasks: usize) -> anyhow::Result<JobKey> {
             let job_key = make_job_entry(&mut self.registry, job_id, num_tasks)?;
             self.state.place_new_job(job_key);
@@ -457,9 +461,9 @@ mod tests {
         ///
         /// # Errors
         ///
-        /// Returns an error if:
+        /// ## Forwarded from calls
         ///
-        /// * Forwards [`RgSchedulingState::try_make_assignment`]'s return values on failure.
+        /// * [`RgSchedulingState::try_make_assignment`]'s errors.
         fn try_make(&mut self, free: usize) -> Result<(JobId, TaskId), MakeAssignmentError> {
             let Self {
                 state,
@@ -567,7 +571,7 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`anyhow::Error`] if the job is already registered.
     fn make_job_entry(

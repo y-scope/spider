@@ -46,10 +46,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::JobAlreadyExists`] (wrapped in [`StorageServerError::Cache`]) if a job
-    ///   control block with the same ID already exists.
+    /// * [`StorageServerError::Cache`] if a job control block with the same ID already exists, with
+    ///   [`InternalError::JobAlreadyExists`] as its cause.
     pub async fn insert(
         &self,
         jcb: SharedJobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
@@ -70,7 +70,7 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::JobAlreadyExists`] if a job control block with the ID of one of `jcbs`
     ///   already exists, or two of `jcbs` share an ID. The job control blocks before it stay
@@ -135,9 +135,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SharedJobControlBlock::resend_ready_tasks`]'s return values on failure.
+    /// * [`SharedJobControlBlock::resend_ready_tasks`]'s errors.
     pub async fn resend_ready_tasks(&self) -> Result<(), StorageServerError> {
         for jcb in self.jobs.read().await.values() {
             jcb.resend_ready_tasks().await?;

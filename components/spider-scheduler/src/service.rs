@@ -73,9 +73,9 @@ impl SchedulerServiceState {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`crate::DispatchQueueHandle::dequeue`]'s return values on failure.
+    /// * [`crate::DispatchQueueHandle::dequeue`]'s errors.
     pub async fn next_task(
         &self,
         em_id: ExecutionManagerId,
@@ -147,9 +147,9 @@ impl SchedulerServiceState {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ExecutionManagerRegistry::mark_as_dead`]'s return values on failure.
+    /// * [`ExecutionManagerRegistry::mark_as_dead`]'s errors.
     pub async fn shutdown(
         &self,
         em_id: ExecutionManagerId,

@@ -42,16 +42,19 @@ impl GrpcStorageClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`StorageResponseError::Transport`] if tonic cannot create or connect to the endpoint.
+    /// * [`ConnectionPool::connect`]'s errors, as [`StorageResponseError::Transport`], if a
+    ///   connection to `endpoint` fails to establish.
     pub async fn connect(
         endpoint: Endpoint,
         pool_size: NonZeroUsize,
     ) -> Result<Self, StorageResponseError> {
-        let connection_pool = ConnectionPool::connect(endpoint, pool_size, |channel| {
-            TaskInstanceManagementServiceClient::new(channel)
-        })
+        let connection_pool = ConnectionPool::connect(
+            endpoint,
+            pool_size,
+            TaskInstanceManagementServiceClient::new,
+        )
         .await
         .map_err(to_transport_error)?;
 

@@ -153,12 +153,12 @@ pub(super) enum ExecutionManagerState {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`sqlx::Connection::begin`]'s return values on failure.
-/// * Forwards [`sqlx::query::QueryScalar::fetch_all`]'s return values on failure.
-/// * Forwards [`sqlx::query::Query::execute`]'s return values on failure.
-/// * Forwards [`sqlx::Transaction::commit`]'s return values on failure.
+/// * [`sqlx::Connection::begin`]'s errors.
+/// * [`sqlx::query::QueryScalar::fetch_all`]'s errors.
+/// * [`sqlx::query::Query::execute`]'s errors.
+/// * [`sqlx::Transaction::commit`]'s errors.
 async fn get_dead_execution_managers(
     conn: &mut sqlx::MySqlConnection,
     stale_after_sec: u64,

@@ -418,11 +418,11 @@ pub async fn wait_for_queued_fence_bump(pool: &MySqlPool, fence_id: u64) {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`sqlx::ConnectOptions::connect`]'s return values on failure.
-/// * Forwards [`sqlx::query::QueryScalar::fetch_all`]'s return values on failure.
-/// * Forwards [`sqlx::Connection::close`]'s return values on failure.
+/// * [`sqlx::ConnectOptions::connect`]'s errors.
+/// * [`sqlx::query::QueryScalar::fetch_all`]'s errors.
+/// * [`sqlx::Connection::close`]'s errors.
 async fn kill_isolated_test_db_connections(
     root_options: &MySqlConnectOptions,
     name: &str,
@@ -453,11 +453,11 @@ async fn kill_isolated_test_db_connections(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`sqlx::ConnectOptions::connect`]'s return values on failure.
-/// * Forwards [`sqlx::RawSql::execute`]'s return values on failure, other than a missing grant.
-/// * Forwards [`sqlx::Connection::close`]'s return values on failure.
+/// * [`sqlx::ConnectOptions::connect`]'s errors.
+/// * [`sqlx::RawSql::execute`]'s errors, except a missing grant on the revoke, which it ignores.
+/// * [`sqlx::Connection::close`]'s errors.
 async fn drop_isolated_test_db(
     root_options: &MySqlConnectOptions,
     name: &str,

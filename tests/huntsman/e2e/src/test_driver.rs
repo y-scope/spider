@@ -37,11 +37,11 @@ impl SpiderTestDriver {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`anyhow::Error`] if the concurrency limiter has been closed.
-    /// * Forwards [`Self::instance`]'s return values on failure.
-    /// * Forwards [`run_scenario`]'s return values on failure.
+    /// * [`Self::instance`]'s errors.
+    /// * [`Semaphore::acquire`]'s errors, if the concurrency limiter has been closed.
+    /// * [`run_scenario`]'s errors, which include `outcome_assertion`'s errors.
     pub async fn run<OutcomeAssertionType>(
         job_submission: JobSubmission,
         timeout: Duration,
@@ -78,10 +78,11 @@ impl SpiderTestDriver {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::instance`]'s return values on failure.
-    /// * Forwards [`run_scenario`]'s return values on failure.
+    /// * [`Self::instance`]'s errors.
+    /// * [`run_scenario`]'s errors, which include `failure_injection`'s and `outcome_assertion`'s
+    ///   errors.
     pub async fn run_exclusive<FailureInjectionType, OutcomeAssertionType>(
         job_submission: JobSubmission,
         timeout: Duration,
@@ -114,9 +115,9 @@ impl SpiderTestDriver {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::init`]'s return values on failure.
+    /// * [`OnceCell::get_or_try_init`]'s errors, which are [`Self::init`]'s errors on first access.
     async fn instance() -> anyhow::Result<&'static Self> {
         static INSTANCE: OnceCell<SpiderTestDriver> = OnceCell::const_new();
         INSTANCE.get_or_try_init(Self::init).await
@@ -130,13 +131,13 @@ impl SpiderTestDriver {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`anyhow::Error`] if:
-    ///  * The endpoint environment variable is unset.
-    ///  * The endpoint value is not a valid Spider endpoint.
-    /// * Forwards [`read_concurrency`]'s return values on failure.
-    /// * Forwards [`spider_client::SpiderClientBuilder::connect`]'s return values on failure.
+    /// * [`std::env::var`]'s errors, if the endpoint environment variable is unset or isn't valid
+    ///   Unicode.
+    /// * [`Endpoint::from_shared`]'s errors, if the endpoint value isn't a valid URI.
+    /// * [`read_concurrency`]'s errors.
+    /// * [`spider_client::SpiderClientBuilder::connect`]'s errors.
     async fn init() -> anyhow::Result<Self> {
         const ENDPOINT_ENV_VAR: &str = "SPIDER_ENDPOINT";
         let endpoint_string = std::env::var(ENDPOINT_ENV_VAR)
@@ -164,13 +165,16 @@ impl SpiderTestDriver {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`anyhow::Error`] if the job does not reach a terminal state within `timeout`.
-/// * Forwards [`submit_and_start_job`]'s return values on failure.
-/// * Forwards [`poll_until_terminal`]'s return values on failure.
-/// * Forwards `failure_injection`'s return values on failure.
-/// * Forwards `outcome_assertion`'s return values on failure.
+///
+/// ## Forwarded from calls
+///
+/// * [`submit_and_start_job`]'s errors.
+/// * `failure_injection`'s errors.
+/// * [`poll_until_terminal`]'s errors.
+/// * `outcome_assertion`'s errors.
 async fn run_scenario<FailureInjectionType, OutcomeAssertionType>(
     client: SpiderClient,
     job_submission: JobSubmission,
@@ -205,11 +209,11 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`SpiderClient::add_or_verify_resource_group`]'s return values on failure.
-/// * Forwards [`SpiderClient::submit_job`]'s return values on failure.
-/// * Forwards [`SpiderClient::start_job`]'s return values on failure.
+/// * [`SpiderClient::add_or_verify_resource_group`]'s errors.
+/// * [`SpiderClient::submit_job`]'s errors.
+/// * [`SpiderClient::start_job`]'s errors.
 async fn submit_and_start_job(
     client: &SpiderClient,
     job_submission: JobSubmission,
@@ -237,11 +241,11 @@ async fn submit_and_start_job(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`SpiderClient::get_job_state`]'s return values on failure.
-/// * Forwards [`SpiderClient::get_job_outputs`]'s return values on failure.
-/// * Forwards [`SpiderClient::get_job_error`]'s return values on failure.
+/// * [`SpiderClient::get_job_state`]'s errors.
+/// * [`SpiderClient::get_job_outputs`]'s errors.
+/// * [`SpiderClient::get_job_error`]'s errors.
 async fn poll_until_terminal(
     client: &SpiderClient,
     job_id: JobId,
@@ -273,9 +277,11 @@ async fn poll_until_terminal(
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * [`anyhow::Error`] if the concurrency value is invalid.
+/// * [`std::env::var`]'s errors, except [`std::env::VarError::NotPresent`], which it handles by
+///   falling back to the default value.
+/// * [`str::parse`]'s errors, if the concurrency value is invalid.
 ///
 /// # Panics
 ///
