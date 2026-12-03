@@ -10,7 +10,7 @@
 //! |----------------|----------------------------------------------------------------------------|
 //! | Hook point     | A named place in the storage code where a test can act.                    |
 //! | Hit            | One pass of the code over a hook point.                                    |
-//! | Context        | What a hit is about: its jobs and its task instance.                       |
+//! | Context        | What a hit is about: its tree, its jobs and its task instance.             |
 //! | Filter         | Which hits at a hook point to act on, chosen by their context.             |
 //! | Count          | How many of the filtered hits to act on: once, n times, or always.         |
 //! | Action         | What to do to a hit that passes the filter and the count.                  |
@@ -102,11 +102,21 @@ pub enum HookPoint {
     /// In the apply of a tree's transition to a cached job, after the job's write lock is found
     /// held, before the apply waits for it.
     TreeStateApplyLockContended,
+
+    /// In the recovery of a tree at startup, after its jobs are loaded, before the tree is checked.
+    /// The context holds the tree's root and its loaded jobs.
+    TreeRecoveryBeforeCheck,
+
+    /// In the recovery of a tree at startup, after the tree is checked and the failure of a broken
+    /// tree is written, before the control blocks of its jobs are recovered. The context holds the
+    /// tree's root and its failed jobs, if any.
+    TreeRecoveryAfterCheck,
 }
 
 /// What a hit of a hook point is about. A filter matches the fields that it sets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HookContext {
+    pub root_id: Option<JobId>,
     pub job_ids: Vec<JobId>,
     pub task_instance_id: Option<TaskInstanceId>,
 }
@@ -119,6 +129,18 @@ impl HookContext {
     pub fn job(job_id: JobId) -> Self {
         Self {
             job_ids: vec![job_id],
+            ..Self::default()
+        }
+    }
+
+    /// # Returns
+    ///
+    /// The context of the jobs `job_ids` of the tree rooted at `root_id`.
+    #[must_use]
+    pub fn tree(root_id: JobId, job_ids: Vec<JobId>) -> Self {
+        Self {
+            root_id: Some(root_id),
+            job_ids,
             ..Self::default()
         }
     }
