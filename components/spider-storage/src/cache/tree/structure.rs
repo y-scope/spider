@@ -135,55 +135,6 @@ impl TreeStructure {
         Ok(())
     }
 
-    /// Checks the tree invariants that the structure can break, job by job in ascending ID order.
-    ///
-    /// # Errors
-    ///
-    /// ## Returned directly
-    ///
-    /// * [`Violation::TerminalJobInTree`] if the structure holds a terminal job.
-    /// * [`Violation::RootWithParent`] if the root has a parent.
-    /// * [`Violation::NonRootWithoutParent`] if a job other than the root has no parent.
-    /// * [`Violation::ReadyNonRoot`] if a job other than the root is [`JobState::Ready`].
-    /// * [`Violation::ChildIdNotAboveParent`] if a job's ID is not above its parent's.
-    /// * [`Violation::BlockingJobWithoutActiveChild`] if a job blocks on its children without an
-    ///   active child.
-    /// * [`Violation::AbortableJobOfInactiveRoot`] if the root is [`JobState::CleanupReady`] or
-    ///   terminal and a job is abortable (see [`TreeNode::is_abortable`]).
-    #[cfg(any(test, debug_assertions))]
-    pub fn check_invariants(&self) -> Result<(), Violation> {
-        let is_root_inactive = self
-            .nodes
-            .get(&self.root_id)
-            .is_none_or(|root| root.state == JobState::CleanupReady);
-        for (job_id, node) in self.nodes() {
-            if node.state.is_terminal() {
-                return Err(Violation::TerminalJobInTree {
-                    job_id,
-                    state: node.state,
-                });
-            }
-            match (job_id == self.root_id, node.parent) {
-                (true, Some(_)) => return Err(Violation::RootWithParent(job_id)),
-                (false, None) => return Err(Violation::NonRootWithoutParent(job_id)),
-                (false, Some(_)) if node.state == JobState::Ready => {
-                    return Err(Violation::ReadyNonRoot(job_id));
-                }
-                (false, Some(parent_id)) if parent_id.get() >= job_id.get() => {
-                    return Err(Violation::ChildIdNotAboveParent { job_id, parent_id });
-                }
-                _ => {}
-            }
-            if node.state == JobState::BlockingOnChildren && node.num_active_children == 0 {
-                return Err(Violation::BlockingJobWithoutActiveChild(job_id));
-            }
-            if is_root_inactive && node.is_abortable() {
-                return Err(Violation::AbortableJobOfInactiveRoot(job_id));
-            }
-        }
-        Ok(())
-    }
-
     /// Sets the state of the tree's job `job_id` to `state`. A terminal state drops the job from
     /// the structure.
     ///
@@ -222,6 +173,91 @@ impl TreeStructure {
             .collect();
         nodes.sort_unstable_by_key(|(job_id, _)| job_id.get());
         nodes.into_iter()
+    }
+
+    /// Checks the tree invariants that the structure can break, job by job in ascending ID order,
+    /// then the numbers of active children.
+    ///
+    /// # Errors
+    ///
+    /// ## Returned directly
+    ///
+    /// * [`Violation::TerminalJobInTree`] if the structure holds a terminal job.
+    /// * [`Violation::RootWithParent`] if the root has a parent.
+    /// * [`Violation::NonRootWithoutParent`] if a job other than the root has no parent.
+    /// * [`Violation::ReadyNonRoot`] if a job other than the root is [`JobState::Ready`].
+    /// * [`Violation::ChildIdNotAboveParent`] if a job's ID is not above its parent's.
+    /// * [`Violation::AbortableJobOfInactiveRoot`] if the root is [`JobState::CleanupReady`] or
+    ///   terminal and a job is abortable (see [`TreeNode::is_abortable`]).
+    /// * [`Violation::ActiveJobWithoutBlockingParent`] if a job other than the root is
+    ///   [`JobState::Running`], [`JobState::BlockingOnChildren`] or [`JobState::CommitReady`], and
+    ///   its parent is not in the tree as [`JobState::BlockingOnChildren`].
+    /// * [`Violation::InactiveChildOfBlockingJob`] if a job is [`JobState::CleanupReady`] and its
+    ///   parent blocks on its children.
+    /// * [`Violation::BlockingJobWithoutActiveChild`] if a job blocks on its children without an
+    ///   active child.
+    /// * [`Violation::ActiveChildCountMismatch`] if a job that blocks on its children counts a
+    ///   number of active children other than the number of its children in the tree that are not
+    ///   [`JobState::CleanupReady`].
+    pub(crate) fn check_invariants(&self) -> Result<(), Violation> {
+        let is_root_inactive = self
+            .nodes
+            .get(&self.root_id)
+            .is_none_or(|root| root.state == JobState::CleanupReady);
+        let mut num_active_children: HashMap<JobId, usize> = HashMap::new();
+        for (job_id, node) in self.nodes() {
+            if node.state.is_terminal() {
+                return Err(Violation::TerminalJobInTree {
+                    job_id,
+                    state: node.state,
+                });
+            }
+            match (job_id == self.root_id, node.parent) {
+                (true, Some(_)) => return Err(Violation::RootWithParent(job_id)),
+                (false, None) => return Err(Violation::NonRootWithoutParent(job_id)),
+                (false, Some(_)) if node.state == JobState::Ready => {
+                    return Err(Violation::ReadyNonRoot(job_id));
+                }
+                (false, Some(parent_id)) if parent_id.get() >= job_id.get() => {
+                    return Err(Violation::ChildIdNotAboveParent { job_id, parent_id });
+                }
+                _ => {}
+            }
+            if is_root_inactive && node.is_abortable() {
+                return Err(Violation::AbortableJobOfInactiveRoot(job_id));
+            }
+            if let Some(parent_id) = node.parent {
+                let is_parent_blocking = self
+                    .nodes
+                    .get(&parent_id)
+                    .is_some_and(|parent| parent.state == JobState::BlockingOnChildren);
+                if node.state == JobState::CleanupReady {
+                    if is_parent_blocking {
+                        return Err(Violation::InactiveChildOfBlockingJob(job_id));
+                    }
+                } else if is_parent_blocking {
+                    *num_active_children.entry(parent_id).or_default() += 1;
+                } else {
+                    return Err(Violation::ActiveJobWithoutBlockingParent { job_id, parent_id });
+                }
+            }
+            if node.state == JobState::BlockingOnChildren && node.num_active_children == 0 {
+                return Err(Violation::BlockingJobWithoutActiveChild(job_id));
+            }
+        }
+        for (job_id, node) in self.nodes() {
+            let num_counted_children = num_active_children.get(&job_id).copied().unwrap_or(0);
+            if node.state == JobState::BlockingOnChildren
+                && node.num_active_children != num_counted_children
+            {
+                return Err(Violation::ActiveChildCountMismatch {
+                    job_id,
+                    num_active_children: node.num_active_children,
+                    num_counted_children,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Factory function.
@@ -328,36 +364,75 @@ impl TreeNode {
     }
 }
 
-/// A tree invariant that a tree's structure breaks.
-#[cfg(any(test, debug_assertions))]
+/// A tree invariant that a tree breaks.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Violation {
     /// The structure holds a terminal job.
-    #[error("I5: the terminal job {job_id:?} is in its tree's structure as {state}")]
+    #[error("I5: the terminal job {job_id} is in its tree's structure as {state}")]
     TerminalJobInTree { job_id: JobId, state: JobState },
 
     /// The root has a parent.
-    #[error("I1: the root {0:?} has a parent")]
+    #[error("I1: the root {0} has a parent")]
     RootWithParent(JobId),
 
     /// A job other than the root has no parent.
-    #[error("I1: the non-root job {0:?} has no parent")]
+    #[error("I1: the non-root job {0} has no parent")]
     NonRootWithoutParent(JobId),
 
     /// A job other than the root is [`JobState::Ready`].
-    #[error("I1: the non-root job {0:?} is ready")]
+    #[error("I1: the non-root job {0} is ready")]
     ReadyNonRoot(JobId),
 
     /// A job's ID is not above its parent's.
-    #[error("I1: the job {job_id:?} has an ID not above its parent {parent_id:?}'s")]
+    #[error("I1: the job {job_id} has an ID not above its parent {parent_id}'s")]
     ChildIdNotAboveParent { job_id: JobId, parent_id: JobId },
 
+    /// A job's root disagrees with its parent's, or with its root's row.
+    #[error("I1: the root of the job {0} disagrees with its parent chain")]
+    RootDisagreesWithParentChain(JobId),
+
+    /// A job that has not registered children has child rows.
+    #[error("I1: the job {0} has child rows without having registered children")]
+    ChildRowsOfUnregisteredJob(JobId),
+
+    /// A job other than the root is [`JobState::Running`], [`JobState::BlockingOnChildren`] or
+    /// [`JobState::CommitReady`], and its parent does not block on its children.
+    #[error(
+        "I3: the active job {job_id} has a parent {parent_id} that does not block on its children"
+    )]
+    ActiveJobWithoutBlockingParent { job_id: JobId, parent_id: JobId },
+
+    /// A job is [`JobState::CleanupReady`] while its parent blocks on its children.
+    #[error("I2: the job {0} is cleanup-ready while its parent blocks on its children")]
+    InactiveChildOfBlockingJob(JobId),
+
     /// A job blocks on its children and counts no active child.
-    #[error("I2: the job {0:?} blocks on its children without an active child")]
+    #[error("I2: the job {0} blocks on its children without an active child")]
     BlockingJobWithoutActiveChild(JobId),
 
+    /// A job blocks on its children and has a [`JobState::Failed`] or [`JobState::Cancelled`]
+    /// child.
+    #[error("I2: the job {0} blocks on its children with a failed or cancelled child")]
+    BlockingJobWithFailedChild(JobId),
+
+    /// A job is [`JobState::CommitReady`] while a child of it has not succeeded.
+    #[error("I2: the commit-ready job {0} has a child that has not succeeded")]
+    CommitReadyJobWithUnsucceededChild(JobId),
+
+    /// A job that blocks on its children counts a number of active children other than the number
+    /// of its active children in the tree.
+    #[error(
+        "I2: the job {job_id} counts {num_active_children} active children, but has \
+         {num_counted_children}"
+    )]
+    ActiveChildCountMismatch {
+        job_id: JobId,
+        num_active_children: usize,
+        num_counted_children: usize,
+    },
+
     /// A job is abortable while the root is [`JobState::CleanupReady`] or terminal.
-    #[error("I4: the job {0:?} is abortable while its root is cleanup-ready or terminal")]
+    #[error("I4: the job {0} is abortable while its root is cleanup-ready or terminal")]
     AbortableJobOfInactiveRoot(JobId),
 }
 
@@ -2178,6 +2253,90 @@ mod tests {
                 "a root blocking without a child",
                 TreeStructure::new_root(ROOT_ID, BLOCKING_ROOT),
                 Err(Violation::BlockingJobWithoutActiveChild(ROOT_ID)),
+            ),
+        ] {
+            assert_eq!(structure.check_invariants(), expected, "{description}");
+        }
+    }
+
+    #[test]
+    fn check_invariants_reports_a_broken_active_chain_and_a_wrong_number_of_active_children() {
+        for (description, structure, expected) in [
+            (
+                "a running child of a running root",
+                tree(
+                    TreeNode {
+                        state: JobState::Running,
+                        ..PLAIN_NODE
+                    },
+                    [(2, CHILD_NODE)],
+                ),
+                Err(Violation::ActiveJobWithoutBlockingParent {
+                    job_id: JobId::from(2),
+                    parent_id: ROOT_ID,
+                }),
+            ),
+            (
+                "a commit-ready child of a parent that is not in the tree",
+                {
+                    let mut structure = tree(
+                        BLOCKING_ROOT,
+                        [
+                            (
+                                2,
+                                TreeNode {
+                                    state: JobState::BlockingOnChildren,
+                                    ..CHILD_NODE
+                                },
+                            ),
+                            (
+                                3,
+                                TreeNode {
+                                    state: JobState::CommitReady,
+                                    ..GRANDCHILD
+                                },
+                            ),
+                        ],
+                    );
+                    structure.apply_state(JobId::from(2), JobState::Succeeded);
+                    structure
+                },
+                Err(Violation::ActiveJobWithoutBlockingParent {
+                    job_id: JobId::from(3),
+                    parent_id: JobId::from(2),
+                }),
+            ),
+            (
+                "a cleanup-ready child of a blocking root",
+                tree(
+                    BLOCKING_ROOT,
+                    [
+                        (2, CHILD_NODE),
+                        (
+                            3,
+                            TreeNode {
+                                state: JobState::CleanupReady,
+                                ..CHILD_NODE
+                            },
+                        ),
+                    ],
+                ),
+                Err(Violation::InactiveChildOfBlockingJob(JobId::from(3))),
+            ),
+            (
+                "a blocking root that counts a child too many",
+                {
+                    let mut structure = tree_with_children(2..=3);
+                    structure
+                        .apply_num_active_children(ROOT_ID, 3)
+                        .expect("the root should be in the tree");
+                    structure
+                },
+                Err(Violation::ActiveChildCountMismatch {
+                    job_id: ROOT_ID,
+                    num_active_children: 3,
+                    num_counted_children: 2,
+                }),
             ),
         ] {
             assert_eq!(structure.check_invariants(), expected, "{description}");

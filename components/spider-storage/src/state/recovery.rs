@@ -11,11 +11,17 @@ use crate::cache::job::SharedJobControlBlock;
 use crate::cache::tree::EventReceivers;
 use crate::cache::tree::LoadedTree;
 use crate::cache::tree::TreeControlBlock;
+use crate::cache::tree::TreeFailure;
 use crate::cache::tree::TreeStructure;
+use crate::db::DbError;
 use crate::db::InternalJobOrchestration;
+use crate::db::RecoverableJobContext;
+use crate::db::TreeTransition;
 use crate::inbound_queue::InboundQueueSender;
 use crate::state::StorageServerError;
 use crate::task_instance_pool::TaskInstancePoolConnector;
+use crate::test_hooks::HookContext;
+use crate::test_hooks::HookPoint;
 use crate::test_hooks::TestHooks;
 
 /// A job tree recovered at startup, before its committer starts: its structure, which is not
@@ -80,12 +86,18 @@ impl<
 /// Recovers every job tree that has a recoverable job from the database, with `hooks` as the test
 /// hooks of their jobs:
 ///
-/// 1. Loads every recoverable job.
+/// 1. Loads every recoverable job, and counts the child rows of each by state.
 /// 2. Groups the jobs into trees by their roots.
 /// 3. Recovers the trees in parallel, each in its own task (see [`recover_tree`]).
 ///
-/// The recovery is fail-fast: an error or a panic of any tree's recovery fails the whole recovery,
-/// and so the startup, and aborts the recoveries of the other trees.
+/// A broken tree fails as a whole and doesn't fail the startup. Otherwise, the recovery is
+/// fail-fast:
+///
+/// * An error or a panic of any tree's recovery fails the whole recovery, and so the startup, and
+///   aborts the recoveries of the other trees.
+/// * The failures already written for broken trees stay committed.
+/// * A corrupted row (see [`InternalJobOrchestration::get_recoverable_jobs`]) fails every startup
+///   before any tree is checked, until an operator fixes or removes the row.
 ///
 /// # Type Parameters
 ///
@@ -95,7 +107,7 @@ impl<
 ///
 /// # Returns
 ///
-/// The recovered trees, by ascending root ID, on success.
+/// The recovered trees that are not broken, by ascending root ID, on success.
 ///
 /// # Errors
 ///
@@ -107,13 +119,14 @@ impl<
 /// ## Forwarded from calls
 ///
 /// * [`InternalJobOrchestration::get_recoverable_jobs`]'s errors.
+/// * [`InternalJobOrchestration::count_children_by_state`]'s errors.
 ///
 /// ## Forwarded from values
 ///
 /// * The errors of the tasks recovering the trees, which are [`recover_tree`]'s errors.
 pub(super) async fn recover_trees<
     InboundQueueSenderType: InboundQueueSender + 'static,
-    DbConnectorType: InternalJobOrchestration,
+    DbConnectorType: InternalJobOrchestration + 'static,
     TaskInstancePoolConnectorType: TaskInstancePoolConnector + 'static,
 >(
     db: &DbConnectorType,
@@ -126,10 +139,13 @@ pub(super) async fn recover_trees<
     StorageServerError,
 > {
     let contexts = db.get_recoverable_jobs().await?;
+    let job_ids: Vec<JobId> = contexts.iter().map(RecoverableJobContext::id).collect();
+    let child_state_counts = db.count_children_by_state(&job_ids).await?;
     let mut tree_recoveries = JoinSet::new();
-    for tree in LoadedTree::group(contexts) {
+    for tree in LoadedTree::group(contexts, child_state_counts) {
         tree_recoveries.spawn(recover_tree(
             tree,
+            db.clone(),
             shutdown_handle.clone(),
             inbound_queue_sender.clone(),
             task_instance_pool_connector.clone(),
@@ -140,7 +156,9 @@ pub(super) async fn recover_trees<
     while let Some(join_result) = tree_recoveries.join_next().await {
         // yscope-linter: allow(errors-doc-opaque): each task's result carries `recover_tree`'s
         // errors, documented under `Forwarded from values`
-        recovered_trees.push(join_result.map_err(recovery_join_error_to_cache_error)??);
+        if let Some(recovered_tree) = join_result.map_err(recovery_join_error_to_cache_error)?? {
+            recovered_trees.push(recovered_tree);
+        }
     }
     recovered_trees.sort_unstable_by_key(|tree| tree.root_id().get());
     Ok(recovered_trees)
@@ -148,39 +166,68 @@ pub(super) async fn recover_trees<
 
 /// Recovers `tree` from the contexts of its loaded jobs:
 ///
-/// 1. Rebuilds the tree's structure (see [`LoadedTree::rebuild_structure`]).
-/// 2. Recovers the control block of each loaded job, under the job's parent at its loaded depth,
-///    with its job-level events going to a new control block of the tree.
+/// 1. Checks the tree and rebuilds its structure (see [`LoadedTree::check`]).
+/// 2. If the tree is broken, fails it as a whole (see [`fail_tree`]), and recovers nothing of it.
+/// 3. Otherwise, recovers the control block of each loaded job, under the job's parent at its
+///    loaded depth, with its job-level events going to a new control block of the tree.
 ///
 /// # Type Parameters
 ///
 /// * `InboundQueueSenderType` - The inbound queue sender type.
+/// * `DbConnectorType` - The database connector type.
 /// * `TaskInstancePoolConnectorType` - The task instance pool connector type.
 ///
 /// # Returns
 ///
-/// The recovered tree, with the control blocks of its jobs, on success.
+/// On success:
+///
+/// * [`None`] if the tree is broken, and so failed.
+/// * Otherwise, the recovered tree, with the control blocks of its jobs.
 ///
 /// # Errors
 ///
 /// ## Forwarded from calls
 ///
+/// * [`fail_tree`]'s errors.
+/// * [`TestHooks::hit`]'s errors, as [`CacheError`].
 /// * [`SharedJobControlBlock::recover`]'s errors, as [`CacheError::Internal`], wrapped in
 ///   [`InternalError::JobRecoveryFailure`].
 async fn recover_tree<
     InboundQueueSenderType: InboundQueueSender,
+    DbConnectorType: InternalJobOrchestration,
     TaskInstancePoolConnectorType: TaskInstancePoolConnector,
 >(
     tree: LoadedTree,
+    db: DbConnectorType,
     shutdown_handle: ShutdownHandle,
     inbound_queue_sender: InboundQueueSenderType,
     task_instance_pool_connector: TaskInstancePoolConnectorType,
     hooks: TestHooks,
 ) -> Result<
-    RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+    Option<RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>>,
     StorageServerError,
 > {
-    let structure = tree.rebuild_structure();
+    let root_id = tree.root_id();
+    hooks
+        .hit(HookPoint::TreeRecoveryBeforeCheck, || -> HookContext {
+            HookContext::tree(root_id, tree.job_ids())
+        })
+        .await
+        .map_err(CacheError::from)?;
+    let (structure, failed_job_ids) = match tree.check() {
+        Ok(structure) => (Some(structure), Vec::new()),
+        Err(failure) => (None, fail_tree(&db, root_id, failure).await?),
+    };
+    hooks
+        .hit(HookPoint::TreeRecoveryAfterCheck, || -> HookContext {
+            HookContext::tree(root_id, failed_job_ids)
+        })
+        .await
+        .map_err(CacheError::from)?;
+    let Some(structure) = structure else {
+        return Ok(None);
+    };
+
     let (root_id, contexts) = tree.into_parts();
     let (tree_control_block, receivers) = TreeControlBlock::new(shutdown_handle);
     let mut jcbs = Vec::with_capacity(contexts.len());
@@ -214,11 +261,48 @@ async fn recover_tree<
         );
         jcbs.push(jcb);
     }
-    Ok(RecoveredJobTree {
+    Ok(Some(RecoveredJobTree {
         structure,
         jcbs,
         receivers,
+    }))
+}
+
+/// Fails the broken tree rooted at `root_id` as a whole: logs `failure`, and writes its updates in
+/// one fenced transaction.
+///
+/// # Type Parameters
+///
+/// * `DbConnectorType` - The database connector type.
+///
+/// # Returns
+///
+/// The IDs of the failed jobs, by ascending ID, on success.
+///
+/// # Errors
+///
+/// ## Forwarded from calls
+///
+/// * [`InternalJobOrchestration::apply_tree_transition`]'s errors.
+async fn fail_tree<DbConnectorType: InternalJobOrchestration>(
+    db: &DbConnectorType,
+    root_id: JobId,
+    failure: TreeFailure,
+) -> Result<Vec<JobId>, DbError> {
+    let TreeFailure { violation, updates } = failure;
+    let failed_job_ids: Vec<JobId> = updates.iter().map(|update| update.job_id).collect();
+    tracing::error!(
+        root_id = ? root_id,
+        violation = % violation,
+        job_ids = ? failed_job_ids,
+        "Failing a job tree that breaks a tree invariant at startup."
+    );
+    db.apply_tree_transition(TreeTransition {
+        updates,
+        child_insertions: Vec::new(),
     })
+    .await?;
+    Ok(failed_job_ids)
 }
 
 /// # Returns
@@ -241,6 +325,7 @@ mod tests {
     use spider_core::types::id::ResourceGroupId;
 
     use super::*;
+    use crate::db::JobLineage;
     use crate::db::RecoverableJobContext;
     use crate::job_submission::create_validated_submission;
     use crate::state::test_utils::MockDbConnector;
@@ -287,6 +372,104 @@ mod tests {
                 .map(RecoveredJobTree::root_id)
                 .collect::<Vec<_>>(),
             (1..=NUM_TREES).map(JobId::from).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_broken_tree_fails_while_the_other_trees_are_recovered() -> anyhow::Result<()> {
+        let db = MockDbConnector::default();
+        let load = |id: u64, state: JobState, parent_id: Option<u64>| -> anyhow::Result<()> {
+            let job_id = JobId::from(id);
+            let lineage = parent_id.map(|parent_id| JobLineage {
+                parent_id: JobId::from(parent_id),
+                root_id: JobId::from(parent_id),
+            });
+            let context = RecoverableJobContext::create(
+                job_id,
+                ResourceGroupId::random(),
+                state,
+                create_validated_submission(
+                    create_test_task_graph(),
+                    create_test_task_graph_input(),
+                ),
+                Some(Vec::new()),
+                lineage,
+                u32::from(lineage.is_some()),
+            )?;
+            db.recoverable_jobs
+                .lock()
+                .expect("the recoverable jobs' mutex should not be poisoned")
+                .push(context);
+            db.states.insert(job_id, state);
+            if let Some(lineage) = lineage {
+                db.parents.insert(job_id, lineage.parent_id);
+            }
+            Ok(())
+        };
+        load(1, JobState::Ready, None)?;
+        load(2, JobState::BlockingOnChildren, None)?;
+        db.states.insert(JobId::from(3), JobState::Succeeded);
+        db.parents.insert(JobId::from(3), JobId::from(2));
+        load(4, JobState::Ready, None)?;
+        load(5, JobState::Running, Some(4))?;
+
+        let recovered_trees = recover_trees(
+            &db,
+            &ShutdownHandle::new(),
+            &MockInboundQueueSender,
+            &MockTaskInstancePoolConnector,
+            &TestHooks::default(),
+        )
+        .await?;
+        assert_eq!(
+            recovered_trees
+                .iter()
+                .map(RecoveredJobTree::root_id)
+                .collect::<Vec<_>>(),
+            [JobId::from(1)]
+        );
+        let states: Vec<(u64, JobState)> = (1..=5)
+            .map(|id| {
+                let state = *db
+                    .states
+                    .get(&JobId::from(id))
+                    .expect("every job should have a state");
+                (id, state)
+            })
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (1, JobState::Ready),
+                (2, JobState::Failed),
+                (3, JobState::Succeeded),
+                (4, JobState::Cancelled),
+                (5, JobState::Failed),
+            ]
+        );
+        let mut errors: Vec<(JobId, String)> = db
+            .errors
+            .iter()
+            .map(|entry| (*entry.key(), entry.value().clone()))
+            .collect();
+        errors.sort_unstable_by_key(|(job_id, _)| job_id.get());
+        assert_eq!(
+            errors,
+            [
+                (
+                    JobId::from(2),
+                    "tree invariant violation: I2: the job 2 blocks on its children without an \
+                     active child"
+                        .to_owned()
+                ),
+                (
+                    JobId::from(5),
+                    "tree invariant violation: I1: the job 4 has child rows without having \
+                     registered children"
+                        .to_owned()
+                ),
+            ]
         );
         Ok(())
     }

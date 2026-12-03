@@ -1,12 +1,17 @@
-//! The jobs of job trees loaded at startup, and the rebuild of the trees' structures.
+//! The jobs of job trees loaded at startup, the check of each tree, and the rebuild of its
+//! structure.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use spider_core::job::JobState;
 use spider_core::types::id::JobId;
 
 use crate::cache::tree::TreeStructure;
+use crate::cache::tree::Violation;
+use crate::db::ChildStateCount;
 use crate::db::JobLineage;
+use crate::db::JobStateUpdate;
 use crate::db::RecoverableJobContext;
 
 /// A job row loaded at startup, as a tree's rebuild sees it.
@@ -31,49 +36,158 @@ impl From<&RecoverableJobContext> for RecoveredRow {
     }
 }
 
+/// The failure of a tree that breaks a tree invariant.
+#[derive(Debug)]
+pub struct TreeFailure {
+    /// The first violation that the tree's check finds.
+    pub violation: Violation,
+
+    /// The updates that fail the whole tree, one per loaded job of the tree, by ascending job ID:
+    ///
+    /// * A [`JobState::Ready`] job moves to [`JobState::Cancelled`].
+    /// * Every other job moves to [`JobState::Failed`] with the tree's error message.
+    ///
+    /// The tree's error message is `tree invariant violation: {violation}`.
+    pub updates: Vec<JobStateUpdate>,
+}
+
 /// The loaded jobs of one job tree.
 pub struct LoadedTree {
     root_id: JobId,
-    contexts: Vec<RecoverableJobContext>,
+    jobs: Vec<LoadedJob>,
+
+    /// The ID of the first job, of this tree or another, whose parent or root is loaded in the
+    /// other tree, if any.
+    misplaced_job_id: Option<JobId>,
 }
 
 impl LoadedTree {
-    /// Groups `contexts` by the root of each job's tree: the lineage's root, or the job's own ID if
-    /// it has no lineage. A tree's root job is absent if the root is terminal.
+    /// Groups `contexts` by the root of each job's tree (see [`RecoverableJobContext::root_id`]),
+    /// each job with its child rows, which `child_state_counts` counts by state. A tree's root job
+    /// is absent if the root is terminal.
+    ///
+    /// A job is misplaced if its parent's job or its root's job is loaded in another tree. Both
+    /// trees then record the misplaced job, since it splits a tree between them.
     ///
     /// # Returns
     ///
-    /// The trees, by ascending root ID, each with its contexts by ascending ID.
+    /// The trees, by ascending root ID, each with its jobs by ascending ID.
     #[must_use]
-    pub(crate) fn group(mut contexts: Vec<RecoverableJobContext>) -> Vec<Self> {
+    pub(crate) fn group(
+        mut contexts: Vec<RecoverableJobContext>,
+        mut child_state_counts: HashMap<JobId, Vec<ChildStateCount>>,
+    ) -> Vec<Self> {
         contexts.sort_unstable_by_key(|context| context.id().get());
-        let mut contexts_by_root: BTreeMap<u64, Vec<RecoverableJobContext>> = BTreeMap::new();
-        for context in contexts {
-            let root_id = context
+        let root_ids: HashMap<JobId, JobId> = contexts
+            .iter()
+            .map(|context| (context.id(), context.root_id()))
+            .collect();
+        let mut misplaced_job_ids: HashMap<JobId, JobId> = HashMap::new();
+        for context in &contexts {
+            let (job_id, root_id) = (context.id(), context.root_id());
+            for other_root_id in context
                 .lineage()
-                .map_or_else(|| context.id(), |lineage| lineage.root_id);
-            contexts_by_root
-                .entry(root_id.get())
-                .or_default()
-                .push(context);
+                .into_iter()
+                .flat_map(|lineage| [lineage.parent_id, lineage.root_id])
+                .filter_map(|linked_id| root_ids.get(&linked_id).copied())
+                .filter(|other_root_id| *other_root_id != root_id)
+            {
+                misplaced_job_ids.entry(root_id).or_insert(job_id);
+                misplaced_job_ids.entry(other_root_id).or_insert(job_id);
+            }
         }
-        contexts_by_root
+        let mut jobs_by_root: BTreeMap<u64, Vec<LoadedJob>> = BTreeMap::new();
+        for context in contexts {
+            let child_rows = child_state_counts
+                .remove(&context.id())
+                .into_iter()
+                .flatten()
+                .filter(|count| count.num_children > 0)
+                .map(|count| count.state)
+                .collect();
+            jobs_by_root
+                .entry(context.root_id().get())
+                .or_default()
+                .push(LoadedJob {
+                    context,
+                    child_rows,
+                });
+        }
+        jobs_by_root
             .into_iter()
-            .map(|(root_id, contexts)| Self {
-                root_id: JobId::from(root_id),
-                contexts,
+            .map(|(root_id, jobs)| {
+                let root_id = JobId::from(root_id);
+                Self {
+                    root_id,
+                    jobs,
+                    misplaced_job_id: misplaced_job_ids.get(&root_id).copied(),
+                }
             })
             .collect()
     }
 
     /// # Returns
     ///
-    /// The structure of the tree, rebuilt from the rows of its jobs (see
-    /// [`TreeStructure::from_rows`]).
+    /// The ID of the tree's root.
     #[must_use]
-    pub(crate) fn rebuild_structure(&self) -> TreeStructure {
-        let rows: Vec<RecoveredRow> = self.contexts.iter().map(RecoveredRow::from).collect();
-        TreeStructure::from_rows(self.root_id, rows.iter())
+    pub(crate) const fn root_id(&self) -> JobId {
+        self.root_id
+    }
+
+    /// # Returns
+    ///
+    /// The IDs of the tree's jobs, in ascending order.
+    #[must_use]
+    pub(crate) fn job_ids(&self) -> Vec<JobId> {
+        self.jobs.iter().map(|job| job.context.id()).collect()
+    }
+
+    /// Checks whether the tree keeps every tree invariant, and rebuilds its structure from the rows
+    /// of its jobs (see [`TreeStructure::from_rows`]).
+    ///
+    /// The tree breaks an invariant if:
+    ///
+    /// * A job breaks it with its child rows or its place in the tree (see [`Self::check_jobs`]).
+    /// * The rebuilt structure breaks it (see [`TreeStructure::check_invariants`]).
+    ///
+    /// # Returns
+    ///
+    /// The rebuilt structure on success.
+    ///
+    /// # Errors
+    ///
+    /// ## Returned directly
+    ///
+    /// * [`TreeFailure`] if the tree breaks a tree invariant.
+    pub(crate) fn check(&self) -> Result<TreeStructure, TreeFailure> {
+        let rows: Vec<RecoveredRow> = self
+            .jobs
+            .iter()
+            .map(|job| RecoveredRow::from(&job.context))
+            .collect();
+        let structure = TreeStructure::from_rows(self.root_id, rows.iter());
+        let Some(violation) = self
+            .check_jobs()
+            .and_then(|()| structure.check_invariants())
+            .err()
+        else {
+            return Ok(structure);
+        };
+        let error_message = format!("tree invariant violation: {violation}");
+        let updates = rows
+            .iter()
+            .map(|row| {
+                if row.state == JobState::Ready {
+                    JobStateUpdate::new(row.id, JobState::Ready, JobState::Cancelled)
+                } else {
+                    JobStateUpdate {
+                        error_message: Some(error_message.clone()),
+                        ..JobStateUpdate::new(row.id, row.state, JobState::Failed)
+                    }
+                }
+            })
+            .collect();
+        Err(TreeFailure { violation, updates })
     }
 
     /// # Returns
@@ -84,7 +198,97 @@ impl LoadedTree {
     /// * The contexts of the tree's jobs, by ascending ID.
     #[must_use]
     pub(crate) fn into_parts(self) -> (JobId, Vec<RecoverableJobContext>) {
-        (self.root_id, self.contexts)
+        (
+            self.root_id,
+            self.jobs.into_iter().map(|job| job.context).collect(),
+        )
+    }
+
+    /// Checks the tree invariants that the tree's jobs break before its structure is rebuilt: the
+    /// child rows of each job, in ascending ID order, then whether a job is misplaced.
+    ///
+    /// # Errors
+    ///
+    /// ## Returned directly
+    ///
+    /// * [`Violation::ChildRowsOfUnregisteredJob`] if a [`JobState::Ready`] or
+    ///   [`JobState::Running`] job has child rows.
+    /// * [`Violation::BlockingJobWithFailedChild`] if a [`JobState::BlockingOnChildren`] job has a
+    ///   [`JobState::Failed`] or [`JobState::Cancelled`] child row.
+    /// * [`Violation::CommitReadyJobWithUnsucceededChild`] if a [`JobState::CommitReady`] job has a
+    ///   child row that is not [`JobState::Succeeded`].
+    /// * [`Violation::RootDisagreesWithParentChain`] if a job is misplaced (see [`Self::group`]).
+    fn check_jobs(&self) -> Result<(), Violation> {
+        for job in &self.jobs {
+            let job_id = job.context.id();
+            match (job.context.state().job_state(), job.child_rows) {
+                (JobState::Ready | JobState::Running, child_rows)
+                    if child_rows != ChildRows::Empty =>
+                {
+                    return Err(Violation::ChildRowsOfUnregisteredJob(job_id));
+                }
+                (JobState::BlockingOnChildren, ChildRows::WithFailedChild) => {
+                    return Err(Violation::BlockingJobWithFailedChild(job_id));
+                }
+                (
+                    JobState::CommitReady,
+                    ChildRows::WithUnfinishedChild | ChildRows::WithFailedChild,
+                ) => {
+                    return Err(Violation::CommitReadyJobWithUnsucceededChild(job_id));
+                }
+                _ => {}
+            }
+        }
+        if let Some(job_id) = self.misplaced_job_id {
+            return Err(Violation::RootDisagreesWithParentChain(job_id));
+        }
+        Ok(())
+    }
+}
+
+/// A loaded job of a tree, with its child rows.
+struct LoadedJob {
+    context: RecoverableJobContext,
+    child_rows: ChildRows,
+}
+
+/// The child rows of a loaded job, as the count of its child rows by state finds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildRows {
+    /// The job has no child row.
+    Empty,
+
+    /// Every child row of the job is [`JobState::Succeeded`].
+    AllSucceeded,
+
+    /// A child row of the job is not terminal, and none is [`JobState::Failed`] or
+    /// [`JobState::Cancelled`].
+    WithUnfinishedChild,
+
+    /// A child row of the job is [`JobState::Failed`] or [`JobState::Cancelled`].
+    WithFailedChild,
+}
+
+impl FromIterator<JobState> for ChildRows {
+    /// Collects the states of a job's child rows into what they hold.
+    fn from_iter<StatesType: IntoIterator<Item = JobState>>(states: StatesType) -> Self {
+        let mut child_rows = Self::Empty;
+        for state in states {
+            match state {
+                JobState::Failed | JobState::Cancelled => return Self::WithFailedChild,
+                JobState::Succeeded => {
+                    if child_rows == Self::Empty {
+                        child_rows = Self::AllSucceeded;
+                    }
+                }
+                JobState::Ready
+                | JobState::Running
+                | JobState::BlockingOnChildren
+                | JobState::CommitReady
+                | JobState::CleanupReady => child_rows = Self::WithUnfinishedChild,
+            }
+        }
+        child_rows
     }
 }
 
@@ -93,21 +297,79 @@ mod tests {
     use spider_core::job::JobState;
     use spider_core::types::id::JobId;
 
+    use super::ChildRows;
     use crate::cache::tree::LoadedTree;
-    use crate::cache::tree::test_utils::context;
+    use crate::cache::tree::RecoveredRow;
+    use crate::cache::tree::test_utils::ROOT_ROW;
     use crate::cache::tree::test_utils::lineage;
+    use crate::cache::tree::test_utils::load;
+    use crate::cache::tree::test_utils::row;
+    use crate::db::JobStateUpdate;
     use crate::db::RecoverableJobContext;
+
+    /// The rows of the loaded jobs of a test, each with the states of its child rows.
+    type LoadedRows = Vec<(RecoveredRow, Vec<JobState>)>;
+
+    #[test]
+    fn child_rows_report_a_failed_child_over_an_unfinished_one_over_succeeded_ones() {
+        for (states, expected) in [
+            (Vec::new(), ChildRows::Empty),
+            (
+                vec![JobState::Succeeded, JobState::Succeeded],
+                ChildRows::AllSucceeded,
+            ),
+            (
+                vec![
+                    JobState::Running,
+                    JobState::Succeeded,
+                    JobState::CleanupReady,
+                ],
+                ChildRows::WithUnfinishedChild,
+            ),
+            (
+                vec![JobState::Succeeded, JobState::CommitReady],
+                ChildRows::WithUnfinishedChild,
+            ),
+            (
+                vec![JobState::Succeeded, JobState::Failed, JobState::Running],
+                ChildRows::WithFailedChild,
+            ),
+            (vec![JobState::Cancelled], ChildRows::WithFailedChild),
+        ] {
+            assert_eq!(
+                states.iter().copied().collect::<ChildRows>(),
+                expected,
+                "{states:?}"
+            );
+        }
+    }
 
     #[test]
     fn jobs_are_grouped_by_the_root_of_their_tree_in_ascending_id_order() {
-        let contexts = vec![
-            context(3, Some(lineage(2, 1)), JobState::Running),
-            context(7, Some(lineage(6, 5)), JobState::Running),
-            context(4, None, JobState::Running),
-            context(2, Some(lineage(1, 1)), JobState::BlockingOnChildren),
-            context(1, None, JobState::BlockingOnChildren),
-        ];
-        let groups: Vec<(JobId, Vec<JobId>)> = LoadedTree::group(contexts)
+        let trees = load(vec![
+            (row(3, 2, JobState::Running), Vec::new()),
+            (
+                RecoveredRow {
+                    lineage: Some(lineage(6, 5)),
+                    ..row(7, 6, JobState::Running)
+                },
+                Vec::new(),
+            ),
+            (
+                RecoveredRow {
+                    id: JobId::from(4),
+                    state: JobState::Running,
+                    ..ROOT_ROW
+                },
+                Vec::new(),
+            ),
+            (
+                row(2, 1, JobState::BlockingOnChildren),
+                vec![JobState::Running],
+            ),
+            (ROOT_ROW, vec![JobState::BlockingOnChildren]),
+        ]);
+        let groups: Vec<(JobId, Vec<JobId>)> = trees
             .into_iter()
             .map(|tree| {
                 let (root_id, contexts) = tree.into_parts();
@@ -127,5 +389,507 @@ mod tests {
                 (JobId::from(5), job_ids(&[7])),
             ]
         );
+    }
+
+    #[test]
+    fn a_consistent_tree_passes_the_check() {
+        let absent_root_child = |id, parent_id| RecoveredRow {
+            has_cleanup: true,
+            ..row(id, parent_id, JobState::CleanupReady)
+        };
+        for (description, rows) in [
+            (
+                "a ready root",
+                vec![(
+                    RecoveredRow {
+                        state: JobState::Ready,
+                        ..ROOT_ROW
+                    },
+                    Vec::new(),
+                )],
+            ),
+            (
+                "a cleanup-ready root with failed and cancelled children",
+                vec![(
+                    RecoveredRow {
+                        state: JobState::CleanupReady,
+                        has_cleanup: true,
+                        ..ROOT_ROW
+                    },
+                    vec![JobState::Failed, JobState::Cancelled],
+                )],
+            ),
+            (
+                "a blocking tree",
+                vec![
+                    (
+                        ROOT_ROW,
+                        vec![JobState::BlockingOnChildren, JobState::Running],
+                    ),
+                    (
+                        row(2, 1, JobState::BlockingOnChildren),
+                        vec![
+                            JobState::Running,
+                            JobState::CommitReady,
+                            JobState::Succeeded,
+                        ],
+                    ),
+                    (row(3, 2, JobState::Running), Vec::new()),
+                    (
+                        RecoveredRow {
+                            has_commit: true,
+                            ..row(4, 2, JobState::CommitReady)
+                        },
+                        vec![JobState::Succeeded],
+                    ),
+                    (row(5, 1, JobState::Running), Vec::new()),
+                ],
+            ),
+            (
+                "cleanup-ready jobs of a terminal root",
+                vec![
+                    (absent_root_child(3, 2), vec![JobState::CleanupReady]),
+                    (absent_root_child(4, 3), vec![JobState::Failed]),
+                    (absent_root_child(6, 5), Vec::new()),
+                ],
+            ),
+        ] {
+            assert_eq!(check(rows), None, "{description}");
+        }
+    }
+
+    #[test]
+    fn a_tree_with_an_orphan_fails_as_a_whole() {
+        assert_tree_failures([
+            (
+                "a running orphan of a terminal parent",
+                vec![
+                    (ROOT_ROW, vec![JobState::Succeeded, JobState::Running]),
+                    (row(3, 2, JobState::Running), Vec::new()),
+                    (row(4, 1, JobState::Running), Vec::new()),
+                ],
+                tree_failure(
+                    "I3: the active job 3 has a parent 2 that does not block on its children",
+                    &[
+                        (1, JobState::BlockingOnChildren),
+                        (3, JobState::Running),
+                        (4, JobState::Running),
+                    ],
+                ),
+            ),
+            (
+                "a commit-ready orphan of a terminal parent",
+                vec![
+                    (ROOT_ROW, vec![JobState::Succeeded, JobState::Running]),
+                    (
+                        RecoveredRow {
+                            has_commit: true,
+                            ..row(3, 2, JobState::CommitReady)
+                        },
+                        Vec::new(),
+                    ),
+                    (row(4, 1, JobState::Running), Vec::new()),
+                ],
+                tree_failure(
+                    "I3: the active job 3 has a parent 2 that does not block on its children",
+                    &[
+                        (1, JobState::BlockingOnChildren),
+                        (3, JobState::CommitReady),
+                        (4, JobState::Running),
+                    ],
+                ),
+            ),
+            (
+                "a blocking orphan of a terminal root",
+                vec![
+                    (
+                        row(2, 1, JobState::BlockingOnChildren),
+                        vec![JobState::Running],
+                    ),
+                    (row(3, 2, JobState::Running), Vec::new()),
+                ],
+                tree_failure(
+                    "I4: the job 2 is abortable while its root is cleanup-ready or terminal",
+                    &[(2, JobState::BlockingOnChildren), (3, JobState::Running)],
+                ),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_tree_with_a_blocking_job_without_an_active_child_fails_as_a_whole() {
+        assert_tree_failures([
+            (
+                "a blocking child whose children have all succeeded",
+                vec![
+                    (
+                        ROOT_ROW,
+                        vec![JobState::BlockingOnChildren, JobState::Running],
+                    ),
+                    (
+                        row(2, 1, JobState::BlockingOnChildren),
+                        vec![JobState::Succeeded],
+                    ),
+                    (row(3, 1, JobState::Running), Vec::new()),
+                ],
+                tree_failure(
+                    "I2: the job 2 blocks on its children without an active child",
+                    &[
+                        (1, JobState::BlockingOnChildren),
+                        (2, JobState::BlockingOnChildren),
+                        (3, JobState::Running),
+                    ],
+                ),
+            ),
+            (
+                "a blocking root whose children have all succeeded",
+                vec![(ROOT_ROW, vec![JobState::Succeeded])],
+                tree_failure(
+                    "I2: the job 1 blocks on its children without an active child",
+                    &[(1, JobState::BlockingOnChildren)],
+                ),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_tree_with_a_blocking_job_with_a_failed_child_fails_as_a_whole() {
+        assert_tree_failures([
+            (
+                "a blocking child with a failed child row",
+                vec![
+                    (
+                        ROOT_ROW,
+                        vec![JobState::BlockingOnChildren, JobState::Ready],
+                    ),
+                    (
+                        row(2, 1, JobState::BlockingOnChildren),
+                        vec![JobState::Running, JobState::Failed],
+                    ),
+                    (row(3, 2, JobState::Running), Vec::new()),
+                    (row(4, 1, JobState::Ready), Vec::new()),
+                ],
+                tree_failure(
+                    "I2: the job 2 blocks on its children with a failed or cancelled child",
+                    &[
+                        (1, JobState::BlockingOnChildren),
+                        (2, JobState::BlockingOnChildren),
+                        (3, JobState::Running),
+                        (4, JobState::Ready),
+                    ],
+                ),
+            ),
+            (
+                "a blocking root with a cancelled child row",
+                vec![
+                    (ROOT_ROW, vec![JobState::Cancelled, JobState::Running]),
+                    (row(2, 1, JobState::Running), Vec::new()),
+                ],
+                tree_failure(
+                    "I2: the job 1 blocks on its children with a failed or cancelled child",
+                    &[(1, JobState::BlockingOnChildren), (2, JobState::Running)],
+                ),
+            ),
+            (
+                "a blocking root with a cleanup-ready child",
+                vec![
+                    (ROOT_ROW, vec![JobState::CleanupReady, JobState::Running]),
+                    (
+                        RecoveredRow {
+                            has_cleanup: true,
+                            ..row(2, 1, JobState::CleanupReady)
+                        },
+                        Vec::new(),
+                    ),
+                    (row(3, 1, JobState::Running), Vec::new()),
+                ],
+                tree_failure(
+                    "I2: the job 2 is cleanup-ready while its parent blocks on its children",
+                    &[
+                        (1, JobState::BlockingOnChildren),
+                        (2, JobState::CleanupReady),
+                        (3, JobState::Running),
+                    ],
+                ),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_tree_with_a_bad_parent_link_fails_as_a_whole() {
+        assert_tree_failures([
+            (
+                "a child whose ID is below its parent's",
+                vec![
+                    (ROOT_ROW, vec![JobState::BlockingOnChildren]),
+                    (row(3, 4, JobState::Running), Vec::new()),
+                    (
+                        row(4, 1, JobState::BlockingOnChildren),
+                        vec![JobState::Running],
+                    ),
+                ],
+                tree_failure(
+                    "I1: the job 3 has an ID not above its parent 4's",
+                    &[
+                        (1, JobState::BlockingOnChildren),
+                        (3, JobState::Running),
+                        (4, JobState::BlockingOnChildren),
+                    ],
+                ),
+            ),
+            (
+                "a root with a parent",
+                vec![(
+                    RecoveredRow {
+                        lineage: Some(lineage(9, 1)),
+                        ..ROOT_ROW
+                    },
+                    vec![JobState::Running],
+                )],
+                tree_failure(
+                    "I1: the root 1 has a parent",
+                    &[(1, JobState::BlockingOnChildren)],
+                ),
+            ),
+            (
+                "a ready child",
+                vec![
+                    (ROOT_ROW, vec![JobState::Ready, JobState::Running]),
+                    (row(2, 1, JobState::Ready), Vec::new()),
+                    (row(3, 1, JobState::Running), Vec::new()),
+                ],
+                tree_failure(
+                    "I1: the non-root job 2 is ready",
+                    &[
+                        (1, JobState::BlockingOnChildren),
+                        (2, JobState::Ready),
+                        (3, JobState::Running),
+                    ],
+                ),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_tree_with_a_ready_or_running_job_with_child_rows_fails_as_a_whole() {
+        assert_tree_failures([
+            (
+                "a running root with child rows",
+                vec![(
+                    RecoveredRow {
+                        state: JobState::Running,
+                        ..ROOT_ROW
+                    },
+                    vec![JobState::Succeeded],
+                )],
+                tree_failure(
+                    "I1: the job 1 has child rows without having registered children",
+                    &[(1, JobState::Running)],
+                ),
+            ),
+            (
+                "a ready root with child rows",
+                vec![(
+                    RecoveredRow {
+                        state: JobState::Ready,
+                        ..ROOT_ROW
+                    },
+                    vec![JobState::Running],
+                )],
+                tree_failure(
+                    "I1: the job 1 has child rows without having registered children",
+                    &[(1, JobState::Ready)],
+                ),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_tree_with_a_commit_ready_job_with_a_child_that_has_not_succeeded_fails_as_a_whole() {
+        assert_tree_failures([
+            (
+                "a commit-ready job with a running child",
+                vec![
+                    (ROOT_ROW, vec![JobState::CommitReady]),
+                    (
+                        RecoveredRow {
+                            has_commit: true,
+                            ..row(2, 1, JobState::CommitReady)
+                        },
+                        vec![JobState::Running],
+                    ),
+                    (row(3, 2, JobState::Running), Vec::new()),
+                ],
+                tree_failure(
+                    "I2: the commit-ready job 2 has a child that has not succeeded",
+                    &[
+                        (1, JobState::BlockingOnChildren),
+                        (2, JobState::CommitReady),
+                        (3, JobState::Running),
+                    ],
+                ),
+            ),
+            (
+                "a commit-ready job with a failed child",
+                vec![
+                    (ROOT_ROW, vec![JobState::CommitReady]),
+                    (
+                        RecoveredRow {
+                            has_commit: true,
+                            ..row(2, 1, JobState::CommitReady)
+                        },
+                        vec![JobState::Succeeded, JobState::Failed],
+                    ),
+                ],
+                tree_failure(
+                    "I2: the commit-ready job 2 has a child that has not succeeded",
+                    &[
+                        (1, JobState::BlockingOnChildren),
+                        (2, JobState::CommitReady),
+                    ],
+                ),
+            ),
+            (
+                "a commit-ready root with a cleanup-ready child",
+                vec![
+                    (
+                        RecoveredRow {
+                            state: JobState::CommitReady,
+                            has_commit: true,
+                            ..ROOT_ROW
+                        },
+                        vec![JobState::CleanupReady],
+                    ),
+                    (
+                        RecoveredRow {
+                            has_cleanup: true,
+                            ..row(2, 1, JobState::CleanupReady)
+                        },
+                        Vec::new(),
+                    ),
+                ],
+                tree_failure(
+                    "I2: the commit-ready job 1 has a child that has not succeeded",
+                    &[(1, JobState::CommitReady), (2, JobState::CleanupReady)],
+                ),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_misplaced_job_fails_both_of_the_trees_that_it_splits() {
+        let trees = load(vec![
+            (ROOT_ROW, vec![JobState::BlockingOnChildren]),
+            (
+                row(2, 1, JobState::BlockingOnChildren),
+                vec![JobState::Running],
+            ),
+            (
+                RecoveredRow {
+                    lineage: Some(lineage(2, 5)),
+                    ..row(3, 2, JobState::Running)
+                },
+                Vec::new(),
+            ),
+        ]);
+        let violation = "I1: the root of the job 3 disagrees with its parent chain";
+        let failures: Vec<(JobId, Option<Vec<JobStateUpdate>>)> = trees
+            .iter()
+            .map(|tree| (tree.root_id(), failure_updates(tree)))
+            .collect();
+        assert_eq!(
+            failures,
+            [
+                (
+                    JobId::from(1),
+                    Some(tree_failure(
+                        violation,
+                        &[
+                            (1, JobState::BlockingOnChildren),
+                            (2, JobState::BlockingOnChildren),
+                        ]
+                    ))
+                ),
+                (
+                    JobId::from(5),
+                    Some(tree_failure(violation, &[(3, JobState::Running)]))
+                ),
+            ]
+        );
+    }
+
+    /// # Returns
+    ///
+    /// The updates of the failure of `tree`, or [`None`] if `tree` keeps every invariant (see
+    /// [`LoadedTree::check`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if an update's error message doesn't name the failure's violation.
+    fn failure_updates(tree: &LoadedTree) -> Option<Vec<JobStateUpdate>> {
+        let failure = tree.check().err()?;
+        let error_message = format!("tree invariant violation: {}", failure.violation);
+        for update in &failure.updates {
+            assert!(
+                update
+                    .error_message
+                    .as_ref()
+                    .is_none_or(|message| *message == error_message),
+                "the update {update:?} should name the violation of the failure: {error_message}"
+            );
+        }
+        Some(failure.updates)
+    }
+
+    /// # Returns
+    ///
+    /// The updates of the failure of the only tree of `rows` (see [`failure_updates`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows` are not the rows of exactly one tree.
+    fn check(rows: LoadedRows) -> Option<Vec<JobStateUpdate>> {
+        let Ok([tree]) = <[LoadedTree; 1]>::try_from(load(rows)) else {
+            panic!("the rows should be the rows of one tree");
+        };
+        failure_updates(&tree)
+    }
+
+    /// # Returns
+    ///
+    /// The updates that fail a whole tree because of `violation`, one per job of `jobs` from its
+    /// state: [`JobState::Ready`] to [`JobState::Cancelled`], and any other to
+    /// [`JobState::Failed`].
+    fn tree_failure(violation: &str, jobs: &[(u64, JobState)]) -> Vec<JobStateUpdate> {
+        let error_message = format!("tree invariant violation: {violation}");
+        jobs.iter()
+            .map(|(job_id, from)| {
+                if *from == JobState::Ready {
+                    JobStateUpdate::new(JobId::from(*job_id), JobState::Ready, JobState::Cancelled)
+                } else {
+                    JobStateUpdate {
+                        error_message: Some(error_message.clone()),
+                        ..JobStateUpdate::new(JobId::from(*job_id), *from, JobState::Failed)
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Asserts that the only tree of each case's rows fails as a whole with the case's updates.
+    ///
+    /// # Type Parameters
+    ///
+    /// * `NUM_CASES` - The number of cases.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the assertion fails.
+    fn assert_tree_failures<const NUM_CASES: usize>(
+        cases: [(&str, LoadedRows, Vec<JobStateUpdate>); NUM_CASES],
+    ) {
+        for (description, rows, expected) in cases {
+            assert_eq!(check(rows), Some(expected), "{description}");
+        }
     }
 }
