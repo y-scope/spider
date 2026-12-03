@@ -424,10 +424,10 @@ impl ExecutorHandle {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`TaskContextFrame::new`]'s return values on failure.
-/// * Forwards [`TaskContextFrame::to_wire`]'s return values on failure.
+/// * [`TaskContextFrame::new`]'s errors.
+/// * [`TaskContextFrame::to_wire`]'s errors.
 fn build_request(request: ExecuteRequest) -> Result<Request, InternalError> {
     let ExecuteRequest {
         job_id,

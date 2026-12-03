@@ -29,9 +29,9 @@ impl<'outputs_lifetime> TaskContextFrame<'outputs_lifetime> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`validate_output_presence`]'s return values on failure.
+    /// * [`validate_output_presence`]'s errors.
     pub fn new(
         task_context: TaskContext,
         serialized_task_graph_outputs: Option<&'outputs_lifetime [u8]>,
@@ -54,13 +54,16 @@ impl<'outputs_lifetime> TaskContextFrame<'outputs_lifetime> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`WireError::InvalidFormat`] if the frame has the wrong number of payloads or contains
-    ///   trailing bytes.
-    /// * Forwards [`WireFrameBuilder::unframe_payload_slices`]'s return values on failure.
-    /// * Forwards [`rmp_serde::from_read`]'s return values on failure.
-    /// * Forwards [`Self::new`]'s return values on failure.
+    /// * [`WireError::InvalidFormat`], as [`Error`], if the frame has the wrong number of payloads
+    ///   or the frame or metadata contains trailing bytes.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`WireFrameBuilder::unframe_payload_slices`]'s errors.
+    /// * [`rmp_serde::from_read`]'s errors.
+    /// * [`Self::new`]'s errors.
     pub fn from_wire(bytes: &'outputs_lifetime [u8]) -> Result<Self, Error> {
         let (payloads, remaining) = WireFrameBuilder::unframe_payload_slices(bytes)?;
         if !remaining.is_empty() {
@@ -90,10 +93,10 @@ impl<'outputs_lifetime> TaskContextFrame<'outputs_lifetime> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`WireFrameBuilder::append_serialize`]'s return values on failure.
-    /// * Forwards [`WireFrameBuilder::append_payload`]'s return values on failure.
+    /// * [`WireFrameBuilder::append_serialize`]'s errors.
+    /// * [`WireFrameBuilder::append_payload`]'s errors.
     pub fn to_wire(&self) -> Result<Vec<u8>, Error> {
         let mut builder = WireFrameBuilder::new();
         builder.append_serialize(&self.task_context)?;
@@ -121,7 +124,7 @@ impl<'outputs_lifetime> TaskContextFrame<'outputs_lifetime> {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Returned directly
 ///
 /// * [`Error::InvalidTaskContext`] if the presence of outputs does not match the task kind.
 fn validate_output_presence(task_id: TaskId, has_outputs: bool) -> Result<(), Error> {

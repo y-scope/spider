@@ -160,13 +160,17 @@ impl TdlPackage {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`ExecutorError::TaskError`] if the user task returned a [`TdlError`] (including
     ///   `TaskNotFound` when `task_name` is unknown to the package).
-    /// * [`ExecutorError::SuccessPayloadDeserializationFailure`] if the successful task result
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`rmp_serde::from_slice`]'s errors.
+    /// * [`ExecutionSuccessOutcome::from_wire`]'s errors, as
+    ///   [`ExecutorError::SuccessPayloadDeserializationFailure`], if the successful task result
     ///   could not be decoded.
-    /// * Forwards [`rmp_serde::from_slice`]'s return values on failure.
     pub fn execute_task(
         &self,
         task_name: &str,

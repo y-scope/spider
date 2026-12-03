@@ -174,9 +174,9 @@ impl SerializedTaskOutputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::deserialize_payload`]'s return values on failure.
+    /// * [`Self::deserialize_payload`]'s errors.
     pub fn deserialize(&self) -> Result<Vec<TaskOutput>, TaskOutputsError> {
         Self::deserialize_payload(self.option, &self.payload)
     }
@@ -190,10 +190,10 @@ impl SerializedTaskOutputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Self::split_raw`]'s return values on failure.
-    /// * Forwards [`Self::deserialize_payload`]'s return values on failure.
+    /// * [`Self::split_raw`]'s errors.
+    /// * [`Self::deserialize_payload`]'s errors.
     pub fn deserialize_from_raw(raw_bytes: &[u8]) -> Result<Vec<TaskOutput>, TaskOutputsError> {
         let (option, payload_bytes) = Self::split_raw(raw_bytes)?;
         Self::deserialize_payload(option, payload_bytes)
@@ -207,10 +207,10 @@ impl SerializedTaskOutputs {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`decode_zstd_bytes`]'s return values on failure.
-    /// * Forwards [`wire::unframe`]'s return values on failure.
+    /// * [`decode_zstd_bytes`]'s errors.
+    /// * [`wire::unframe`]'s errors.
     fn deserialize_payload(
         option: TaskOutputsSerializeOption,
         payload_bytes: &[u8],

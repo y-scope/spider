@@ -202,8 +202,10 @@ pub trait TaskHandler: Send + Sync {
     ///
     /// # Errors
     ///
-    /// A serialized [`TdlError`] if decoding inputs or context, executing the task, or serializing
-    /// its result fails.
+    /// ## Returned directly
+    ///
+    /// * [`TdlError`], msgpack-encoded, if decoding inputs or context, executing the task, or
+    ///   serializing its result fails.
     fn execute_raw(&self, raw_ctx: &[u8], raw_args: &[u8]) -> ExecutionResult;
 
     /// # Returns

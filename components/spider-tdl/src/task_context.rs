@@ -82,15 +82,17 @@ impl TaskContext {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`TdlError::DeserializationError`] if the task-graph outputs cannot be deserialized.
+    /// * [`SerializedTaskOutputs::deserialize`]'s errors, as [`TdlError::DeserializationError`].
     pub fn get_task_graph_outputs(&self) -> Result<Option<Vec<TaskOutput>>, TdlError> {
-        self.serialized_task_graph_outputs
-            .as_deref()
-            .map(SerializedTaskOutputs::deserialize)
-            .transpose()
-            .map_err(|error| TdlError::DeserializationError(error.to_string()))
+        let Some(outputs) = self.serialized_task_graph_outputs.as_deref() else {
+            return Ok(None);
+        };
+        let outputs = outputs
+            .deserialize()
+            .map_err(|error| TdlError::DeserializationError(error.to_string()))?;
+        Ok(Some(outputs))
     }
 
     /// Creates a runtime context from a validated task context frame.
@@ -104,9 +106,9 @@ impl TaskContext {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SerializedTaskOutputs::from_raw`]'s return values on failure.
+    /// * [`SerializedTaskOutputs::from_raw`]'s errors.
     pub(crate) fn from_frame(
         frame: TaskContextFrame<'_>,
     ) -> Result<(Self, ChildJobSubmissionReceiver), TaskOutputsError> {
