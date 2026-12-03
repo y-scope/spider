@@ -18,8 +18,12 @@ A task is a vertex in the task graph. Each task contains metadata required for e
 
 Tasks are classified based on their position in the graph:
 
-* Input task: A task with no parent tasks. It serves as a starting point for execution.
-* Output task: A task with no child tasks. It represents a terminal point in the execution.
+* Root task: A task with no parent tasks. It serves as a starting point for execution.
+* Input task: A task whose inputs are all job inputs. Every root task is an input task. An input task
+  may still have parent tasks through [control-flow dependencies](#control-flow-dependencies), in
+  which case it isn't a root task.
+* Output task: A task with no child tasks of either kind of dependency. It represents a terminal
+  point in the execution, and its outputs are the job outputs.
 * Intermediate task: A task that has both parent and child tasks.
 
 ### Task inputs
@@ -77,7 +81,8 @@ The type of the task output and the type of the task input **must** match exactl
 * Input tasks:
   * All task inputs must be provided at job creation time.
   * Each task input corresponds to a data object whose source is an external job input.
-  * Input tasks must not depend on the output of any other task.
+  * Input tasks must not depend on the output of any other task. They may still wait for other tasks
+    through control-flow dependencies.
 * Non-input tasks:
   * Every task input must be chained to exactly one output of another task.
   * Each task input corresponds to a data object whose source is a task output.
@@ -93,25 +98,30 @@ The type of the task output and the type of the task input **must** match exactl
 
 #### Control-flow dependencies
 
-A task control-flow dependency represents an execution ordering constraint between tasks and is
-derived from task data-flow dependencies.
+A task control-flow dependency represents an execution ordering constraint between tasks. It is
+either implied by a data-flow dependency or declared explicitly.
 
 * If there exists a task data-flow dependency from an output of task **A** to an input of task
-  **B**, then:
-  * **A** is a *parent* of **B**, and
-  * **B** is a *child* of **A**.
+  **B**, then **A** is a *data-flow parent* of **B**.
+* If task **B** lists task **A** in its `wait_for` list, then **A** is a *control-flow parent* of
+  **B**.
+* A data-flow parent or a control-flow parent of **B** is a *parent* of **B**, and **B** is a
+  *child* of each of its parents.
 * The set of all parent–child relationships defines the **directed edges** of the task graph.
 
-Control-flow dependencies are not defined independently; they are fully implied by data-flow
-dependencies.
+The `wait_for` list of a task declares the tasks that must succeed before the task can be
+scheduled, without passing any data between them:
+
+* Each entry must reference a task inserted before the task. This keeps the task graph acyclic.
+* Entries may repeat, and may reference tasks that are already data-flow parents of the task.
+* Each parent is recorded once, whether it's a data-flow parent, a control-flow parent, or both.
+* A task with a control-flow child isn't an output task, so its outputs are no longer job outputs.
 
 ### Execution implication
 
-In Spider, a task is eligible to be scheduled for execution if and only if **one** of the following
-conditions holds:
-
-* The task is an input task, or
-* All parent tasks of the task have completed successfully.
+In Spider, a task is eligible to be scheduled for execution if and only if all its parent tasks
+(data-flow and control-flow) have completed successfully. A root task is eligible as soon as the job
+starts.
 
 ### Termination tasks
 
