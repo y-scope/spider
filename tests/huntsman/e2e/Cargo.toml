@@ -5,16 +5,24 @@ edition = { workspace = true }
 publish = false
 
 [[test]]
+name = "job_tree"
+test = false
+
+[[test]]
 name = "nn"
 test = false
 
 [dependencies]
 anyhow = { workspace = true }
+e2e-tasks = { workspace = true }
+futures-util = { workspace = true }
 huntsman-nn-core = { path = "../../../examples/huntsman/nn/core" }
+non-empty-string = { workspace = true }
 rand = { workspace = true }
 rmp-serde = { workspace = true }
 serde = { workspace = true }
 spider-client = { workspace = true }
 spider-core = { workspace = true }
+sqlx = { workspace = true, features = ["runtime-tokio"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 tonic = { workspace = true }

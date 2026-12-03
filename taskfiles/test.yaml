@@ -38,6 +38,12 @@ tasks:
       SPIDER_ENDPOINT_FILE: "{{.G_BUILD_DIR}}/huntsman-e2e-spider-endpoint"
       SPIDER_COMPOSE_NETWORK: "{{.SPIDER_COMPOSE_PROJECT_NAME}}_default"
       SPIDER_STORAGE_PORT: "50051"
+      E2E_DB_CONTAINER_NAME:
+        # Normalize UUID casing: macOS generates uppercase while Linux generates lowercase.
+        sh: "uuidgen | tr '[:upper:]' '[:lower:]' | sed 's/^/spider-e2e-db-/'"
+      E2E_DB_NETWORK_ALIAS: "spider-e2e-db"
+      E2E_DB_PORT: "3306"
+      E2E_DB_ENV_FILE: "{{.G_BUILD_DIR}}/huntsman-e2e-db.env"
     dir: "{{.ROOT_DIR}}"
     deps: [":docker:build"]
     cmds:
@@ -46,6 +52,11 @@ tasks:
           CARGO_PACKAGE_NAME: "huntsman-nn-tasks"
           CARGO_LIBRARY_NAME: "nn"
           TDL_PACKAGE_NAME: "nn"
+      - task: "build-and-stage-huntsman-tdl-package"
+        vars:
+          CARGO_PACKAGE_NAME: "e2e-tasks"
+          CARGO_LIBRARY_NAME: "e2e_tasks"
+          TDL_PACKAGE_NAME: "e2e_tasks"
       - "docker pull \"{{.SPIDER_DATABASE_IMAGE_REF}}\""
       - |-
         cat > "{{.SPIDER_ENV_FILE}}" << 'EOF'
@@ -59,6 +70,16 @@ tasks:
         SPIDER_WORKER_SCHEDULER_POLL_WAIT_MS=1
         EOF
       - defer: "rm {{.SPIDER_ENV_FILE}}"
+      - |-
+        tools/scripts/mariadb/start.py \
+          --name "{{.E2E_DB_CONTAINER_NAME}}" \
+          --image "{{.SPIDER_DATABASE_IMAGE_REF}}" \
+          --publish-ip "127.0.0.1" \
+          --port "0" \
+          --database "{{.G_MARIADB_DATABASE}}" \
+          --username "{{.G_MARIADB_USERNAME}}" \
+          --password "{{.G_MARIADB_PASSWORD}}"
+      - defer: "tools/scripts/mariadb/stop.py --name \"{{.E2E_DB_CONTAINER_NAME}}\""
       - defer:
           # Register cleanup in advance so a partially created Compose deployment is removed if
           # `docker:compose:local:up` fails.
@@ -77,11 +98,24 @@ tasks:
           SPIDER_WORKER_IMAGE_REF:
             sh: "cat '{{.G_BUILD_DIR}}/spider-worker-image.id'"
           SPIDER_WORKER_LIBRARY_DIR: "{{.G_TDL_PACKAGES_DIR}}"
+      # Must be registered after the Compose cleanup so that it runs first: `docker compose down`
+      # exits with 0 but leaves the network behind while the database is still attached to it.
+      - defer: >-
+          docker network disconnect "{{.SPIDER_COMPOSE_NETWORK}}" "{{.E2E_DB_CONTAINER_NAME}}"
+          || true
+      - >-
+        docker network connect --alias "{{.E2E_DB_NETWORK_ALIAS}}"
+        "{{.SPIDER_COMPOSE_NETWORK}}" "{{.E2E_DB_CONTAINER_NAME}}"
+      - defer: "rm -f {{.E2E_DB_ENV_FILE}}"
       - >-
         tools/scripts/docker/resolve-huntsman-e2e-endpoint.py connect \
           --network "{{.SPIDER_COMPOSE_NETWORK}}" \
           --storage-port "{{.SPIDER_STORAGE_PORT}}" \
           --published-port "{{.SPIDER_STORAGE_PUBLISHED_PORT}}" \
+          --db-alias "{{.E2E_DB_NETWORK_ALIAS}}" \
+          --db-port "{{.E2E_DB_PORT}}" \
+          --db-container "{{.E2E_DB_CONTAINER_NAME}}" \
+          --db-env-file "{{.E2E_DB_ENV_FILE}}" \
         > "{{.SPIDER_ENDPOINT_FILE}}"
       - defer: >-
           tools/scripts/docker/resolve-huntsman-e2e-endpoint.py disconnect \
@@ -89,9 +123,18 @@ tasks:
       - defer: "rm {{.SPIDER_ENDPOINT_FILE}}"
       - |-
         . "{{.G_RUST_TOOLCHAIN_ENV_FILE}}"
+        set -a
+        . "{{.E2E_DB_ENV_FILE}}"
+        set +a
         SPIDER_ENDPOINT="$(cat '{{.SPIDER_ENDPOINT_FILE}}')" \
+        SPIDER_E2E_DB_TASK_HOST="{{.E2E_DB_NETWORK_ALIAS}}" \
+        SPIDER_E2E_DB_TASK_PORT="{{.E2E_DB_PORT}}" \
+        SPIDER_E2E_DB_NAME="{{.G_MARIADB_DATABASE}}" \
+        SPIDER_E2E_DB_USERNAME="{{.G_MARIADB_USERNAME}}" \
+        SPIDER_E2E_DB_PASSWORD="{{.G_MARIADB_PASSWORD}}" \
         SPIDER_CONCURRENCY="8" \
-          cargo nextest run --release --no-fail-fast --package e2e --test nn -- --nocapture
+          cargo nextest run --release --no-fail-fast --package e2e \
+            --test nn --test job_tree -- --nocapture
 
   # A generic wrapper that runs the given task with a MariaDB storage backend.
   #
