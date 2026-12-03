@@ -9,6 +9,8 @@
 mod control_block;
 mod event;
 mod planner;
+#[cfg(test)]
+mod property;
 mod recovery;
 mod structure;
 #[cfg(test)]
