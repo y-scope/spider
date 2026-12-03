@@ -1122,7 +1122,7 @@ impl<
             .map_err(CacheError::from)?;
         spawn_recovered_committer(
             &self.inner.task_tracker,
-            Arc::clone(&self.inner.committer_env),
+            self.inner.committer_env.clone(),
             tree,
         );
         Ok(())

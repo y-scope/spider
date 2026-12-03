@@ -47,7 +47,7 @@ pub fn spawn_committer<
     receivers: EventReceivers,
 ) {
     task_tracker.spawn(run_committer(
-        Arc::clone(&env),
+        env.clone(),
         root.id(),
         Committer::new_root(env, root),
         receivers,
@@ -72,7 +72,7 @@ pub(in crate::state) fn spawn_recovered_committer<
     tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
 ) {
     let root_id = tree.root_id();
-    let (committer, receivers) = Committer::new_recovered(Arc::clone(&env), tree);
+    let (committer, receivers) = Committer::new_recovered(env.clone(), tree);
     task_tracker.spawn(run_committer(
         env,
         root_id,
