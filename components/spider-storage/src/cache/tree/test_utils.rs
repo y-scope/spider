@@ -91,61 +91,58 @@ pub(super) const fn lineage(parent_id: u64, root_id: u64) -> JobLineage {
 ///
 /// The trees of the loaded jobs of `rows`, each row with the states of its child rows (see
 /// [`LoadedTree::group`]).
-///
-/// # Panics
-///
-/// Panics if a row can't be loaded (see [`context`]).
 pub(super) fn load(rows: Vec<(RecoveredRow, Vec<JobState>)>) -> Vec<LoadedTree> {
     let mut child_state_counts: HashMap<JobId, Vec<ChildStateCount>> = HashMap::new();
-    let contexts = rows
-        .into_iter()
-        .map(|(row, child_states)| {
-            for state in child_states {
-                let counts = child_state_counts.entry(row.id).or_default();
-                match counts.iter_mut().find(|count| count.state == state) {
-                    Some(count) => count.num_children += 1,
-                    None => counts.push(ChildStateCount {
-                        state,
-                        num_children: 1,
-                    }),
-                }
+    let mut contexts = Vec::with_capacity(rows.len());
+    for (row, child_states) in rows {
+        for state in child_states {
+            let counts = child_state_counts.entry(row.id).or_default();
+            match counts.iter_mut().find(|count| count.state == state) {
+                Some(count) => count.num_children += 1,
+                None => counts.push(ChildStateCount {
+                    state,
+                    num_children: 1,
+                }),
             }
-            context(&row)
-        })
-        .collect();
+        }
+        contexts.push(row.context());
+    }
     LoadedTree::group(contexts, child_state_counts)
 }
 
-/// # Returns
-///
-/// The context of the loaded job of `row` at depth 0, with empty outputs and a submission with a
-/// commit task if the row has one and a cleanup task if the row has one.
-///
-/// # Panics
-///
-/// Panics if the context can't be created, e.g., if the row is commit-ready without a commit task.
-pub(super) fn context(row: &RecoveredRow) -> RecoverableJobContext {
-    let termination_task = |task_func: &str| TerminationTaskDescriptor {
-        tdl_context: TdlContext {
-            package: "test_pkg".to_owned(),
-            task_func: task_func.to_owned(),
-        },
-        execution_policy: None,
-    };
-    RecoverableJobContext::create(
-        row.id,
-        ResourceGroupId::random(),
-        row.state,
-        create_validated_submission(
-            create_test_task_graph_with_termination_tasks(
-                row.has_commit.then(|| termination_task("commit")),
-                row.has_cleanup.then(|| termination_task("cleanup")),
+impl RecoveredRow {
+    /// # Returns
+    ///
+    /// The context of the loaded job of the row at depth 0, with empty outputs and a submission
+    /// with a commit task if the row has one and a cleanup task if the row has one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the context can't be created, e.g., if the row is commit-ready without a commit
+    /// task.
+    fn context(&self) -> RecoverableJobContext {
+        let termination_task = |task_func: &str| TerminationTaskDescriptor {
+            tdl_context: TdlContext {
+                package: "test_pkg".to_owned(),
+                task_func: task_func.to_owned(),
+            },
+            execution_policy: None,
+        };
+        RecoverableJobContext::create(
+            self.id,
+            ResourceGroupId::random(),
+            self.state,
+            create_validated_submission(
+                create_test_task_graph_with_termination_tasks(
+                    self.has_commit.then(|| termination_task("commit")),
+                    self.has_cleanup.then(|| termination_task("cleanup")),
+                ),
+                create_test_task_graph_input(),
             ),
-            create_test_task_graph_input(),
-        ),
-        Some(Vec::new()),
-        row.lineage,
-        0,
-    )
-    .expect("the job's context should be valid")
+            Some(Vec::new()),
+            self.lineage,
+            0,
+        )
+        .expect("the job's context should be valid")
+    }
 }

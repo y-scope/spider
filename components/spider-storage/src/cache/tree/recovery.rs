@@ -40,7 +40,7 @@ impl From<&RecoverableJobContext> for RecoveredRow {
 #[derive(Debug)]
 pub struct TreeFailure {
     /// The first violation that the tree's check finds.
-    pub violation: Violation,
+    violation: Violation,
 
     /// The updates that fail the whole tree, one per loaded job of the tree, by ascending job ID:
     ///
@@ -48,7 +48,20 @@ pub struct TreeFailure {
     /// * Every other job moves to [`JobState::Failed`] with the tree's error message.
     ///
     /// The tree's error message is `tree invariant violation: {violation}`.
-    pub updates: Vec<JobStateUpdate>,
+    updates: Vec<JobStateUpdate>,
+}
+
+impl TreeFailure {
+    /// # Returns
+    ///
+    /// A tuple containing:
+    ///
+    /// * The first violation that the tree's check finds.
+    /// * The updates that fail the whole tree, one per loaded job of the tree, by ascending job ID.
+    #[must_use]
+    pub(crate) fn into_parts(self) -> (Violation, Vec<JobStateUpdate>) {
+        (self.violation, self.updates)
+    }
 }
 
 /// The loaded jobs of one job tree.
@@ -222,9 +235,12 @@ impl LoadedTree {
         for job in &self.jobs {
             let job_id = job.context.id();
             match (job.context.state().job_state(), job.child_rows) {
-                (JobState::Ready | JobState::Running, child_rows)
-                    if child_rows != ChildRows::Empty =>
-                {
+                (
+                    JobState::Ready | JobState::Running,
+                    ChildRows::AllSucceeded
+                    | ChildRows::WithUnfinishedChild
+                    | ChildRows::WithFailedChild,
+                ) => {
                     return Err(Violation::ChildRowsOfUnregisteredJob(job_id));
                 }
                 (JobState::BlockingOnChildren, ChildRows::WithFailedChild) => {
@@ -236,7 +252,22 @@ impl LoadedTree {
                 ) => {
                     return Err(Violation::CommitReadyJobWithUnsucceededChild(job_id));
                 }
-                _ => {}
+                (JobState::Ready | JobState::Running, ChildRows::Empty)
+                | (
+                    JobState::BlockingOnChildren,
+                    ChildRows::Empty | ChildRows::AllSucceeded | ChildRows::WithUnfinishedChild,
+                )
+                | (JobState::CommitReady, ChildRows::Empty | ChildRows::AllSucceeded)
+                | (
+                    JobState::CleanupReady
+                    | JobState::Succeeded
+                    | JobState::Failed
+                    | JobState::Cancelled,
+                    ChildRows::Empty
+                    | ChildRows::AllSucceeded
+                    | ChildRows::WithUnfinishedChild
+                    | ChildRows::WithFailedChild,
+                ) => {}
             }
         }
         if let Some(job_id) = self.misplaced_job_id {
@@ -328,6 +359,14 @@ mod tests {
             ),
             (
                 vec![JobState::Succeeded, JobState::CommitReady],
+                ChildRows::WithUnfinishedChild,
+            ),
+            (
+                vec![JobState::Succeeded, JobState::Ready],
+                ChildRows::WithUnfinishedChild,
+            ),
+            (
+                vec![JobState::BlockingOnChildren, JobState::Succeeded],
                 ChildRows::WithUnfinishedChild,
             ),
             (
@@ -818,6 +857,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_job_whose_root_is_loaded_in_another_tree_fails_both_trees() {
+        let trees = load(vec![
+            (ROOT_ROW, vec![JobState::BlockingOnChildren]),
+            (
+                row(2, 1, JobState::BlockingOnChildren),
+                vec![JobState::Running],
+            ),
+            (row(3, 2, JobState::Running), Vec::new()),
+            (
+                RecoveredRow {
+                    lineage: Some(lineage(4, 2)),
+                    has_cleanup: true,
+                    ..row(5, 4, JobState::CleanupReady)
+                },
+                Vec::new(),
+            ),
+        ]);
+        let violation = "I1: the root of the job 5 disagrees with its parent chain";
+        let failures: Vec<(JobId, Option<Vec<JobStateUpdate>>)> = trees
+            .iter()
+            .map(|tree| (tree.root_id(), failure_updates(tree)))
+            .collect();
+        assert_eq!(
+            failures,
+            [
+                (
+                    JobId::from(1),
+                    Some(tree_failure(
+                        violation,
+                        &[
+                            (1, JobState::BlockingOnChildren),
+                            (2, JobState::BlockingOnChildren),
+                            (3, JobState::Running),
+                        ]
+                    ))
+                ),
+                (
+                    JobId::from(2),
+                    Some(tree_failure(violation, &[(5, JobState::CleanupReady)]))
+                ),
+            ]
+        );
+    }
+
     /// # Returns
     ///
     /// The updates of the failure of `tree`, or [`None`] if `tree` keeps every invariant (see
@@ -827,9 +911,9 @@ mod tests {
     ///
     /// Panics if an update's error message doesn't name the failure's violation.
     fn failure_updates(tree: &LoadedTree) -> Option<Vec<JobStateUpdate>> {
-        let failure = tree.check().err()?;
-        let error_message = format!("tree invariant violation: {}", failure.violation);
-        for update in &failure.updates {
+        let (violation, updates) = tree.check().err()?.into_parts();
+        let error_message = format!("tree invariant violation: {violation}");
+        for update in &updates {
             assert!(
                 update
                     .error_message
@@ -838,7 +922,7 @@ mod tests {
                 "the update {update:?} should name the violation of the failure: {error_message}"
             );
         }
-        Some(failure.updates)
+        Some(updates)
     }
 
     /// # Returns

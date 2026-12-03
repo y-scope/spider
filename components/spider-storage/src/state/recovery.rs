@@ -289,7 +289,7 @@ async fn fail_tree<DbConnectorType: InternalJobOrchestration>(
     root_id: JobId,
     failure: TreeFailure,
 ) -> Result<Vec<JobId>, DbError> {
-    let TreeFailure { violation, updates } = failure;
+    let (violation, updates) = failure.into_parts();
     let failed_job_ids: Vec<JobId> = updates.iter().map(|update| update.job_id).collect();
     tracing::error!(
         root_id = ? root_id,
@@ -471,6 +471,62 @@ mod tests {
                 ),
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_of_a_broken_tree_fails_the_recovery() -> anyhow::Result<()> {
+        let db = MockDbConnector::default();
+        let root_id = JobId::from(1);
+        let child_id = JobId::from(2);
+        let context = RecoverableJobContext::create(
+            root_id,
+            ResourceGroupId::random(),
+            JobState::BlockingOnChildren,
+            create_validated_submission(create_test_task_graph(), create_test_task_graph_input()),
+            Some(Vec::new()),
+            None,
+            0,
+        )?;
+        db.recoverable_jobs
+            .lock()
+            .expect("the recoverable jobs' mutex should not be poisoned")
+            .push(context);
+        db.states.insert(root_id, JobState::BlockingOnChildren);
+        db.states.insert(child_id, JobState::Succeeded);
+        db.parents.insert(child_id, root_id);
+        db.injected_transition_errors
+            .lock()
+            .expect("the injected transition errors' mutex should not be poisoned")
+            .push_back(DbError::JobNotFound(root_id));
+
+        let result = recover_trees(
+            &db,
+            &ShutdownHandle::new(),
+            &MockInboundQueueSender,
+            &MockTaskInstancePoolConnector,
+            &TestHooks::default(),
+        )
+        .await
+        .map(|recovered_trees| {
+            recovered_trees
+                .iter()
+                .map(RecoveredJobTree::root_id)
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            matches!(
+                result,
+                Err(StorageServerError::Db(DbError::JobNotFound(id))) if id == root_id
+            ),
+            "{result:?}"
+        );
+        assert_eq!(
+            db.states.get(&root_id).map(|state| *state),
+            Some(JobState::BlockingOnChildren)
+        );
+        let errors: Vec<JobId> = db.errors.iter().map(|entry| *entry.key()).collect();
+        assert_eq!(errors, []);
         Ok(())
     }
 }

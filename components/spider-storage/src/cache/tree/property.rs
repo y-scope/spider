@@ -155,6 +155,10 @@ fn generate_tree(rng: &mut StdRng) -> BTreeMap<u64, GeneratedRow> {
 
 /// Adds children under the generated job `parent_id` at `depth`, consistently with its state, and
 /// their subtrees, numbering every new job after the last one.
+///
+/// # Panics
+///
+/// Panics if `parent_id` is not in `rows`.
 fn add_generated_children(
     rows: &mut BTreeMap<u64, GeneratedRow>,
     parent_id: u64,
@@ -214,6 +218,10 @@ fn add_generated_children(
 /// # Returns
 ///
 /// The number of injected corruptions.
+///
+/// # Panics
+///
+/// Panics if the IDs of `rows` are not `1` to the number of rows.
 fn corrupt(rows: &mut BTreeMap<u64, GeneratedRow>, rng: &mut StdRng) -> usize {
     let num_rows = u64::try_from(rows.len()).expect("`usize` always fits in `u64`");
     let num_corruptions = rng.random_range(0..=MAX_CORRUPTIONS);
@@ -275,17 +283,18 @@ fn load_trees(rows: &BTreeMap<u64, GeneratedRow>) -> Vec<LoadedTree> {
 fn write_tree_failure(
     rows: &mut BTreeMap<u64, GeneratedRow>,
     tree: &LoadedTree,
-    failure: &TreeFailure,
+    failure: TreeFailure,
 ) {
-    let updated_job_ids: Vec<JobId> = failure.updates.iter().map(|update| update.job_id).collect();
+    let (violation, updates) = failure.into_parts();
+    let updated_job_ids: Vec<JobId> = updates.iter().map(|update| update.job_id).collect();
     assert_eq!(
         updated_job_ids,
         tree.job_ids(),
         "the failure of the tree of root {}: {rows:?}",
         tree.root_id()
     );
-    let error_message = format!("tree invariant violation: {}", failure.violation);
-    for update in &failure.updates {
+    let error_message = format!("tree invariant violation: {violation}");
+    for update in &updates {
         let row = rows
             .get_mut(&update.job_id.get())
             .expect("a failed row should exist");
@@ -304,7 +313,7 @@ fn write_tree_failure(
     }
 }
 
-/// Checks the trees loaded from `rows` after the broken trees failed.
+/// Asserts that `rows` are consistent after the broken trees failed.
 ///
 /// # Panics
 ///
@@ -315,7 +324,7 @@ fn write_tree_failure(
 /// * A job is commit-ready with a child that has not succeeded.
 /// * A ready or running job has a child row.
 /// * A non-terminal job's non-terminal parent or root is in another tree.
-fn check_rows_after_failures(rows: &BTreeMap<u64, GeneratedRow>) {
+fn assert_rows_consistent_after_failures(rows: &BTreeMap<u64, GeneratedRow>) {
     for tree in load_trees(rows) {
         if let Err(failure) = tree.check() {
             panic!("a tree should pass the check after the failures: {failure:?}: {rows:?}");
@@ -374,12 +383,13 @@ fn check_rows_after_failures(rows: &BTreeMap<u64, GeneratedRow>) {
 }
 
 /// Generates a consistent tree from `seed`, checks that it passes the check, injects corruptions,
-/// fails each loaded tree that is broken, and checks the rows after the failures.
+/// fails each loaded tree that is broken, and checks the rows after the failures. Counts the
+/// outcomes of the tree in `coverage`.
 ///
 /// # Panics
 ///
 /// Panics if a check fails.
-fn check_random_tree(seed: u64, coverage: &mut CheckCoverage) {
+fn run_random_tree_case(seed: u64, coverage: &mut CheckCoverage) {
     let _seed_reporter = SeedReporter { seed };
     let mut rng = StdRng::seed_from_u64(seed);
     let mut rows = generate_tree(&mut rng);
@@ -394,13 +404,13 @@ fn check_random_tree(seed: u64, coverage: &mut CheckCoverage) {
     }
     for tree in load_trees(&rows) {
         if let Err(failure) = tree.check() {
-            write_tree_failure(&mut rows, &tree, &failure);
+            write_tree_failure(&mut rows, &tree, failure);
             coverage.failed += 1;
         } else {
             coverage.valid_corrupted += usize::from(is_corrupted);
         }
     }
-    check_rows_after_failures(&rows);
+    assert_rows_consistent_after_failures(&rows);
 }
 
 /// # Returns
@@ -425,7 +435,7 @@ fn env_number(name: &str) -> Option<u64> {
 #[test]
 fn random_trees_keep_the_invariants_or_fail_as_a_whole() {
     if let Some(seed) = env_number("JOB_TREE_PROPERTY_SEED") {
-        check_random_tree(seed, &mut CheckCoverage::default());
+        run_random_tree_case(seed, &mut CheckCoverage::default());
         return;
     }
     let num_trees = env_number("JOB_TREE_PROPERTY_CASES").unwrap_or(if cfg!(debug_assertions) {
@@ -436,7 +446,7 @@ fn random_trees_keep_the_invariants_or_fail_as_a_whole() {
     let base_seed = env_number("JOB_TREE_PROPERTY_BASE_SEED").unwrap_or(BASE_SEED);
     let mut coverage = CheckCoverage::default();
     for tree in 0..num_trees {
-        check_random_tree(base_seed.wrapping_add(tree), &mut coverage);
+        run_random_tree_case(base_seed.wrapping_add(tree), &mut coverage);
     }
     println!("Checked {num_trees} random trees from the base seed {base_seed}: {coverage:?}.");
     for (case, count) in [

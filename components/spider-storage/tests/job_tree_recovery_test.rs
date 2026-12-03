@@ -56,9 +56,9 @@ impl TreeCheck {
     /// # Returns
     ///
     /// The check of a healthy tree that loaded `job_ids` and failed none of them.
-    fn healthy(job_ids: &[JobId]) -> Self {
+    const fn healthy(job_ids: Vec<JobId>) -> Self {
         Self {
-            loaded_job_ids: job_ids.to_vec(),
+            loaded_job_ids: job_ids,
             failed_job_ids: Vec::new(),
         }
     }
@@ -66,10 +66,10 @@ impl TreeCheck {
     /// # Returns
     ///
     /// The check of a broken tree that loaded and failed `job_ids`.
-    fn broken(job_ids: &[JobId]) -> Self {
+    fn broken(job_ids: Vec<JobId>) -> Self {
         Self {
-            loaded_job_ids: job_ids.to_vec(),
-            failed_job_ids: job_ids.to_vec(),
+            failed_job_ids: job_ids.clone(),
+            loaded_job_ids: job_ids,
         }
     }
 }
@@ -858,7 +858,7 @@ async fn startup_fails_a_tree_with_an_orphan() -> anyhow::Result<()> {
         checks,
         HashMap::from([(
             root_id,
-            TreeCheck::broken(&[root_id, sibling_id, orphan_id])
+            TreeCheck::broken(vec![root_id, sibling_id, orphan_id])
         )])
     );
     env.assert_tree_failed(
@@ -895,7 +895,7 @@ async fn startup_fails_a_tree_with_a_stuck_parent() -> anyhow::Result<()> {
         .await;
     assert_eq!(
         checks,
-        HashMap::from([(root_id, TreeCheck::broken(&[root_id, parent_id]))])
+        HashMap::from([(root_id, TreeCheck::broken(vec![root_id, parent_id]))])
     );
     env.assert_tree_failed(
         root_id,
@@ -928,7 +928,7 @@ async fn startup_fails_a_tree_whose_blocked_parent_has_a_failed_child() -> anyho
             .await;
         assert_eq!(
             checks,
-            HashMap::from([(root_id, TreeCheck::broken(&[root_id, running_id]))]),
+            HashMap::from([(root_id, TreeCheck::broken(vec![root_id, running_id]))]),
             "{what}"
         );
         env.assert_tree_failed(
@@ -966,7 +966,7 @@ async fn startup_fails_a_tree_with_a_cleanup_ready_child_of_a_blocked_parent() -
         checks,
         HashMap::from([(
             root_id,
-            TreeCheck::broken(&[root_id, cleanup_ready_id, running_id])
+            TreeCheck::broken(vec![root_id, cleanup_ready_id, running_id])
         )])
     );
     env.assert_tree_failed(
@@ -1015,7 +1015,7 @@ async fn startup_fails_a_tree_with_a_commit_ready_job_whose_child_has_not_succee
         let loaded_job_ids: Vec<JobId> = loaded_states.iter().map(|(job_id, _)| *job_id).collect();
         assert_eq!(
             checks,
-            HashMap::from([(root_id, TreeCheck::broken(&loaded_job_ids))]),
+            HashMap::from([(root_id, TreeCheck::broken(loaded_job_ids))]),
             "{what}"
         );
         env.assert_tree_failed(
@@ -1052,7 +1052,7 @@ async fn startup_fails_a_tree_with_a_bad_parent_link() -> anyhow::Result<()> {
         checks,
         HashMap::from([(
             root_id,
-            TreeCheck::broken(&[root_id, moved_id, new_parent_id, grandchild_id])
+            TreeCheck::broken(vec![root_id, moved_id, new_parent_id, grandchild_id])
         )])
     );
     env.assert_tree_failed(
@@ -1092,10 +1092,10 @@ async fn startup_fails_both_trees_that_a_misplaced_row_splits() -> anyhow::Resul
     assert_eq!(
         checks,
         HashMap::from([
-            (root_id, TreeCheck::broken(&[root_id, child_id])),
+            (root_id, TreeCheck::broken(vec![root_id, child_id])),
             (
                 other_root_id,
-                TreeCheck::broken(&[misplaced_id, other_root_id])
+                TreeCheck::broken(vec![misplaced_id, other_root_id])
             ),
         ])
     );
@@ -1142,7 +1142,7 @@ async fn startup_fails_a_tree_whose_ready_or_running_root_has_child_rows() -> an
             .await;
         assert_eq!(
             checks,
-            HashMap::from([(root_id, TreeCheck::broken(&[root_id, child_id]))]),
+            HashMap::from([(root_id, TreeCheck::broken(vec![root_id, child_id]))]),
             "{what}"
         );
         env.assert_tree_failed(
@@ -1172,7 +1172,10 @@ async fn startup_fails_a_tree_with_a_ready_child() -> anyhow::Result<()> {
         .await;
     assert_eq!(
         checks,
-        HashMap::from([(root_id, TreeCheck::broken(&[root_id, ready_id, running_id]))])
+        HashMap::from([(
+            root_id,
+            TreeCheck::broken(vec![root_id, ready_id, running_id])
+        )])
     );
     env.assert_tree_failed(
         root_id,
@@ -1205,7 +1208,7 @@ async fn startup_fails_a_tree_with_an_active_job_under_a_cleanup_ready_root() ->
         .await;
     assert_eq!(
         checks,
-        HashMap::from([(root_id, TreeCheck::broken(&[root_id, child_id]))])
+        HashMap::from([(root_id, TreeCheck::broken(vec![root_id, child_id]))])
     );
     env.assert_tree_failed(
         root_id,
@@ -1245,10 +1248,10 @@ async fn a_healthy_tree_keeps_running_next_to_a_broken_one() -> anyhow::Result<(
     assert_eq!(
         checks,
         HashMap::from([
-            (broken_root_id, TreeCheck::broken(&[broken_root_id])),
+            (broken_root_id, TreeCheck::broken(vec![broken_root_id])),
             (
                 healthy_root_id,
-                TreeCheck::healthy(&[healthy_root_id, child_ids[0], child_ids[1]])
+                TreeCheck::healthy(vec![healthy_root_id, child_ids[0], child_ids[1]])
             ),
         ])
     );
@@ -1330,7 +1333,7 @@ async fn a_crash_during_the_check_of_a_tree_leaves_it_failed_once() -> anyhow::R
         } else {
             (
                 JobState::BlockingOnChildren,
-                HashMap::from([(root_id, TreeCheck::broken(&[root_id]))]),
+                HashMap::from([(root_id, TreeCheck::broken(vec![root_id]))]),
             )
         };
         assert_eq!(
@@ -1412,7 +1415,7 @@ async fn a_crash_in_the_recovery_of_one_tree_keeps_the_failure_written_for_anoth
         checks,
         HashMap::from([(
             healthy_root_id,
-            TreeCheck::healthy(&[healthy_root_id, running_id])
+            TreeCheck::healthy(vec![healthy_root_id, running_id])
         )]),
         "the next start"
     );
@@ -1495,10 +1498,10 @@ async fn a_corrupted_row_fails_every_startup_before_any_tree_is_checked() -> any
     assert_eq!(
         checks,
         HashMap::from([
-            (broken_root_id, TreeCheck::broken(&[broken_root_id])),
+            (broken_root_id, TreeCheck::broken(vec![broken_root_id])),
             (
                 corrupted_root_id,
-                TreeCheck::healthy(&[corrupted_root_id, running_id])
+                TreeCheck::healthy(vec![corrupted_root_id, running_id])
             ),
         ]),
         "the start after the fix"

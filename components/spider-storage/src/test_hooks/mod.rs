@@ -137,7 +137,7 @@ impl HookContext {
     ///
     /// The context of the jobs `job_ids` of the tree rooted at `root_id`.
     #[must_use]
-    pub fn tree(root_id: JobId, job_ids: Vec<JobId>) -> Self {
+    pub(crate) fn tree(root_id: JobId, job_ids: Vec<JobId>) -> Self {
         Self {
             root_id: Some(root_id),
             job_ids,
