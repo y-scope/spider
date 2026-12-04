@@ -105,11 +105,14 @@ impl ExecutionManagerRegistry {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`ExecutionManagerRegistryError::EmNotFound`] if the execution manager is not registered
     ///   or already dead.
-    /// * Forwards [`ExecutionManagerState::remove_assignment`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`ExecutionManagerState::remove_assignment`]'s errors.
     pub async fn complete(
         &self,
         em_id: ExecutionManagerId,
@@ -143,7 +146,7 @@ impl ExecutionManagerRegistry {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`ExecutionManagerRegistryError::EmNotFound`] if the execution manager is not registered
     ///   or already dead.
@@ -302,7 +305,7 @@ impl ExecutionManagerState {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`ExecutionManagerRegistryError::TaskAssignmentNotFound`] if the task assignment is not
     ///   present in the state.

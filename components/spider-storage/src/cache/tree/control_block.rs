@@ -60,14 +60,20 @@ impl TreeControlBlock {
     ///
     /// # Errors
     ///
-    /// The future resolves to an error if:
+    /// The returned future resolves to these errors.
+    ///
+    /// ## Returned directly
     ///
     /// * [`CacheError::ServiceStopping`] if the committer no longer takes events once the control
     ///   block's shutdown handle is cancelled, in which case `event` was not and will not be
     ///   applied.
-    /// * [`InternalError::TreePoisoned`] if the committer dropped `event` without a reply.
-    /// * Any [`CacheError`] the committer replies to `event` with, e.g.,
-    ///   [`CacheError::ServiceStopping`] if it shuts down before applying `event`.
+    /// * [`InternalError::TreePoisoned`], as [`CacheError::Internal`], if the committer dropped
+    ///   `event` without a reply.
+    ///
+    /// ## Forwarded from values
+    ///
+    /// * The committer's reply's errors: any [`CacheError`] the committer replies to `event` with,
+    ///   e.g., [`CacheError::ServiceStopping`] if it shuts down before applying `event`.
     pub fn submit(&self, event: TreeEvent) -> impl Future<Output = TreeEventReply> + Send + use<> {
         let (reply, receiver) = oneshot::channel();
         let sender = if event.kind.is_fast_forward() {

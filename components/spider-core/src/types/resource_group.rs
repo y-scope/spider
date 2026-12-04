@@ -44,10 +44,10 @@ impl ExternalResourceGroupCredentials {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`ExternalResourceGroupCredentialsError::MissingEnvVar`] if either environment variable is
-    ///   unset.
+    /// * [`std::env::var`]'s errors, as [`ExternalResourceGroupCredentialsError::MissingEnvVar`],
+    ///   if either environment variable is unset or isn't valid Unicode.
     pub fn from_env() -> Result<Self, ExternalResourceGroupCredentialsError> {
         let external_resource_group_id =
             std::env::var(EXTERNAL_RESOURCE_GROUP_ID_ENV).map_err(|_| {

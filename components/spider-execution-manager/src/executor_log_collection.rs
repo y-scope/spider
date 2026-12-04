@@ -148,10 +148,10 @@ impl<WriterType: AsyncWrite + Unpin> ExecutorLogActor<WriterType> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`AsyncWriteExt::write_all`]'s return values on failure.
-    /// * Forwards [`AsyncWriteExt::flush`]'s return values on failure.
+    /// * [`AsyncWriteExt::write_all`]'s errors.
+    /// * [`AsyncWriteExt::flush`]'s errors.
     async fn append_line(&mut self, line: &str) -> io::Result<()> {
         self.writer.write_all(line.as_bytes()).await?;
         self.writer.write_all(b"\n").await?;

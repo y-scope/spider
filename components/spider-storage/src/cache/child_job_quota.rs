@@ -37,7 +37,7 @@ impl CheckedSuccessReport {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`ReportRejection::OutputsTooLarge`] if the outputs exceed [`MAX_REPORT_OUTPUTS_SIZE`].
     /// * [`ReportRejection::ChildTooLarge`] if a child exceeds `max_child_size`.
@@ -127,12 +127,11 @@ impl ReportedChildren {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`ReportRejection::ChildDecompressedTooLarge`] if a child decompresses to more than
-    ///   `max_decompressed_size` bytes.
-    /// * [`ReportRejection::InvalidChild`] if [`ValidatedJobSubmission::create_bounded`] fails
-    ///   otherwise for a child.
+    /// * [`ValidatedJobSubmission::create_bounded`]'s errors, for the first invalid child, mapped
+    ///   into [`ReportRejection::ChildDecompressedTooLarge`] if the child decompresses to more than
+    ///   `max_decompressed_size` bytes, and into [`ReportRejection::InvalidChild`] otherwise.
     fn decode(
         self,
         max_decompressed_size: u64,
@@ -254,14 +253,19 @@ impl<'quota> ChildJobQuotaGuard<'quota> {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`ReportRejection::JobChildrenTooLarge`] if the children of the job's succeeded tasks
-    ///   leave no room for `reported_children`.
-    /// * [`CacheError::ServiceStopping`] if the runtime shuts down before the children are decoded.
-    /// * [`InternalError::ChildDecodingPanicked`] if decoding the children panics.
-    /// * Forwards [`ReportedChildren::decode`]'s return values on failure.
-    /// * Forwards [`PreparedChild::create`]'s return values on failure.
+    /// * [`ReportRejection::JobChildrenTooLarge`], as [`CacheError::ReportRejected`], if the
+    ///   children of the job's succeeded tasks leave no room for `reported_children`.
+    /// * [`tokio::task::JoinError`] if the blocking task that decodes the children fails, mapped
+    ///   into [`CacheError::ServiceStopping`] if the runtime shuts down before the children are
+    ///   decoded, and into [`InternalError::ChildDecodingPanicked`] if decoding the children
+    ///   panics.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`ReportedChildren::decode`]'s errors.
+    /// * [`PreparedChild::create`]'s errors.
     pub(super) async fn prepare_children(
         self,
         reported_children: ReportedChildren,
@@ -362,9 +366,9 @@ mod tests {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`CheckedSuccessReport::create`]'s return values on failure.
+    /// * [`CheckedSuccessReport::create`]'s errors.
     ///
     /// # Panics
     ///

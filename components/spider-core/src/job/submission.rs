@@ -59,7 +59,7 @@ impl TaskSuccessOutcome {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`FinalizingTaskWithChildren`] if a commit or cleanup task submits children.
     pub fn new(

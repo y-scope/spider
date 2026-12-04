@@ -73,13 +73,17 @@ impl MariaDbStorageConnector {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::CorruptedDbState`] if the insert is fenced off while the fence still holds this
     ///   connector's session.
     /// * [`DbError::ResourceGroupNotFound`] if `resource_group_id` does not exist.
-    /// * Forwards [`Self::probe_fence`]'s return values on failure.
-    /// * Forwards [`sqlx::query::Query::execute`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::probe_fence`]'s errors.
+    /// * [`sqlx::query::Query::execute`]'s errors, as [`DbError::Sql`], for any error other than
+    ///   the two above.
     async fn insert_job_with_fence(
         &self,
         connection: &mut MySqlConnection,
@@ -406,13 +410,16 @@ impl TryFrom<RecoverableJobRowProjection> for RecoverableJobContext {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`DbError::CorruptedDbState`] if the row has only one of a parent and a root.
-    /// * Forwards [`SerializedTaskOutputs::deserialize_from_raw`]'s return values on failure.
-    /// * Forwards [`ValidatedJobSubmission::create`]'s return values as
-    ///   [`DbError::CorruptedDbState`] on failure.
-    /// * Forwards [`RecoverableJobContext::create`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`RecoverableJobContext::create`]'s errors.
+    /// * [`ValidatedJobSubmission::create`]'s errors, as [`DbError::CorruptedDbState`].
+    /// * [`SerializedTaskOutputs::deserialize_from_raw`]'s errors, as
+    ///   [`DbError::ValueDeserializationFailure`].
     fn try_from(row: RecoverableJobRowProjection) -> Result<Self, Self::Error> {
         let job_id = row.id;
         let corrupted = |what: &str| DbError::CorruptedDbState(format!("job `{job_id}` {what}"));

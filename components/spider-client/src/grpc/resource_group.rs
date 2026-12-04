@@ -33,17 +33,20 @@ impl ResourceGroupManagementClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`ClientError::Transport`] if tonic cannot create or connect to the endpoint.
+    /// * [`ConnectionPool::connect`]'s errors, as [`ClientError::Transport`], if tonic cannot
+    ///   create or connect to the endpoint.
     pub async fn connect(
         endpoint: Endpoint,
         pool_size: NonZeroUsize,
         retry_config: RetryConfig,
     ) -> Result<Self, ClientError> {
-        let connection_pool = ConnectionPool::connect(endpoint, pool_size, |channel| {
-            ResourceGroupManagementServiceClient::new(channel)
-        })
+        let connection_pool = ConnectionPool::connect(
+            endpoint,
+            pool_size,
+            ResourceGroupManagementServiceClient::new,
+        )
         .await
         .map_err(to_transport_error)?;
 
@@ -62,10 +65,16 @@ impl ResourceGroupManagementClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ResourceGroupManagementServiceClient::add_resource_group`]'s return values on
-    ///   failure.
+    /// * [`call_with_retry`]'s errors, mapped by their gRPC status code into
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::ResourceGroupAlreadyExists`], [`ClientError::Transport`] or
+    ///   [`ClientError::Server`].
+    /// * [`ResourceGroupManagementServiceClient::add_resource_group`]'s errors, mapped by their
+    ///   gRPC status code into [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::ResourceGroupAlreadyExists`], [`ClientError::Transport`] or
+    ///   [`ClientError::Server`].
     pub async fn add_resource_group(
         &self,
         credentials: ExternalResourceGroupCredentials,
@@ -94,10 +103,16 @@ impl ResourceGroupManagementClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ResourceGroupManagementServiceClient::add_or_verify_resource_group`]'s return
-    ///   values on failure.
+    /// * [`call_with_retry`]'s errors, mapped by their gRPC status code into
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::ResourceGroupAlreadyExists`], [`ClientError::Transport`] or
+    ///   [`ClientError::Server`].
+    /// * [`ResourceGroupManagementServiceClient::add_or_verify_resource_group`]'s errors, mapped by
+    ///   their gRPC status code into [`ClientError::InvalidArgument`],
+    ///   [`ClientError::Unauthenticated`], [`ClientError::ResourceGroupAlreadyExists`],
+    ///   [`ClientError::Transport`] or [`ClientError::Server`].
     pub async fn add_or_verify_resource_group(
         &self,
         credentials: ExternalResourceGroupCredentials,
@@ -125,10 +140,16 @@ impl ResourceGroupManagementClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ResourceGroupManagementServiceClient::verify_resource_group`]'s return values
-    ///   on failure.
+    /// * [`call_with_retry`]'s errors, mapped by their gRPC status code into
+    ///   [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::ResourceGroupAlreadyExists`], [`ClientError::Transport`] or
+    ///   [`ClientError::Server`].
+    /// * [`ResourceGroupManagementServiceClient::verify_resource_group`]'s errors, mapped by their
+    ///   gRPC status code into [`ClientError::InvalidArgument`], [`ClientError::Unauthenticated`],
+    ///   [`ClientError::ResourceGroupAlreadyExists`], [`ClientError::Transport`] or
+    ///   [`ClientError::Server`].
     pub async fn verify_resource_group(
         &self,
         resource_group_id: ResourceGroupId,
@@ -160,8 +181,10 @@ impl ResourceGroupManagementClient {
 ///   group, or an invalid password).
 /// * [`ClientError::ResourceGroupAlreadyExists`] for `ALREADY_EXISTS` (a duplicate external
 ///   resource group ID).
-/// * [`ClientError::Transport`] for `UNAVAILABLE` (a lost or unestablished connection).
-/// * [`ClientError::Server`] for any other code.
+/// * [`ClientError::Transport`] for `UNAVAILABLE` (an unestablished connection or an unavailable
+///   server).
+/// * [`ClientError::Server`] for any other code, including `UNKNOWN`, which tonic uses for a
+///   client-side transport failure such as a dropped connection.
 fn resource_group_status_to_error(status: &Status) -> ClientError {
     match status.code() {
         Code::InvalidArgument => ClientError::InvalidArgument(status.message().to_owned()),

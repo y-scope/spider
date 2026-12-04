@@ -174,15 +174,14 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ValidatedJobSubmission::create`]'s return values as
-    ///   [`StorageServerError::BadRequest`] on failure.
-    /// * Forwards [`ExternalJobOrchestration::register`]'s return values on failure.
-    /// * Forwards [`TestHooks::hit`]'s return values on failure.
-    /// * Forwards [`SharedJobControlBlock::create`]'s return values on failure.
-    /// * Forwards [`Self::insert_tree`]'s return values on failure.
-    /// * Forwards [`Self::spawn_body`]'s return values on failure.
+    /// * [`Self::spawn_body`]'s errors.
+    /// * [`ExternalJobOrchestration::register`]'s errors.
+    /// * [`SharedJobControlBlock::create`]'s errors.
+    /// * [`Self::insert_tree`]'s errors.
+    /// * [`ValidatedJobSubmission::create`]'s errors, as [`StorageServerError::BadRequest`].
+    /// * [`TestHooks::hit`]'s errors, as [`CacheError`].
     pub async fn register_job(
         &self,
         resource_group_id: ResourceGroupId,
@@ -213,7 +212,7 @@ impl<
 
             this.inner
                 .hooks
-                .hit(HookPoint::RegisterJobAfterInsert, || {
+                .hit(HookPoint::RegisterJobAfterInsert, || -> HookContext {
                     HookContext::job(job_id)
                 })
                 .await
@@ -248,16 +247,19 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::JobNotFound`] if the job is a root that is not in a terminal state, but
-    ///   it is not in the cache.
-    /// * [`StaleStateError::JobAlreadyTerminated`] if the job is not in the cache and is in a
-    ///   terminal state in the database.
+    /// * [`StorageServerError::Cache`] if the job is a root that is not in a terminal state, but it
+    ///   is not in the cache, with [`InternalError::JobNotFound`] as its cause.
+    /// * [`StorageServerError::Cache`] if the job is not in the cache and is in a terminal state in
+    ///   the database, with [`StaleStateError::JobAlreadyTerminated`] as its cause.
     /// * [`StorageServerError::BadRequest`] if the job is a child job (cache path).
-    /// * Forwards [`SharedJobControlBlock::start`]'s return values on failure.
-    /// * Forwards [`Self::uncached_root_state`]'s return values on failure (DB fallback).
-    /// * Forwards [`Self::spawn_body`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::spawn_body`]'s errors.
+    /// * [`SharedJobControlBlock::start`]'s errors, if the job is in the cache.
+    /// * [`Self::uncached_root_state`]'s errors, if the job is not in the cache (DB fallback).
     pub async fn start_job(&self, job_id: JobId) -> Result<(), StorageServerError> {
         let this = self.clone();
         self.spawn_body(async move {
@@ -293,17 +295,20 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::JobNotFound`] if the job is a root that is not in a terminal state, but
-    ///   it is not in the cache.
+    /// * [`StorageServerError::Cache`] if the job is a root that is not in a terminal state, but it
+    ///   is not in the cache, with [`InternalError::JobNotFound`] as its cause.
     /// * [`StorageServerError::JobNotFound`] if the job is not in the cache and not in the
     ///   database.
     /// * [`StorageServerError::BadRequest`] if the job is a child job (cache path).
-    /// * Forwards [`SharedJobControlBlock::cancel`]'s return values on failure.
-    /// * Forwards [`Self::uncached_root_state`]'s return values on failure, except
-    ///   [`DbError::JobNotFound`] (DB fallback).
-    /// * Forwards [`Self::spawn_body`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::spawn_body`]'s errors.
+    /// * [`SharedJobControlBlock::cancel`]'s errors, if the job is in the cache.
+    /// * [`Self::uncached_root_state`]'s errors, except [`DbError::JobNotFound`], if the job is not
+    ///   in the cache (DB fallback).
     pub async fn cancel_job(&self, job_id: JobId) -> Result<JobState, StorageServerError> {
         let this = self.clone();
         self.spawn_body(async move {
@@ -344,9 +349,10 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ExternalJobOrchestration::get_state`]'s return values on failure (DB fallback).
+    /// * [`ExternalJobOrchestration::get_state`]'s errors, if the job is not in the cache (DB
+    ///   fallback).
     pub async fn get_job_state(&self, job_id: JobId) -> Result<JobState, StorageServerError> {
         if let Some(jcb) = self.inner.job_cache.get(job_id).await {
             return Ok(jcb.state().await);
@@ -362,12 +368,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageServerError::BadRequest`] if the job is a child job (cache path).
-    /// * Forwards [`SharedJobControlBlock::get_outputs`]'s return values on failure (cache path).
-    /// * Forwards [`Self::uncached_root_state`]'s return values on failure (DB fallback).
-    /// * Forwards [`ExternalJobOrchestration::get_outputs`]'s return values on failure (DB
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`SharedJobControlBlock::get_outputs`]'s errors, if the job is in the cache.
+    /// * [`Self::uncached_root_state`]'s errors, if the job is not in the cache (DB fallback).
+    /// * [`ExternalJobOrchestration::get_outputs`]'s errors, if the job is not in the cache (DB
     ///   fallback).
     pub async fn get_job_outputs(
         &self,
@@ -391,9 +400,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ExternalJobOrchestration::get_error`]'s return values on failure.
+    /// * [`ExternalJobOrchestration::get_error`]'s errors.
     pub async fn get_job_error(&self, job_id: JobId) -> Result<String, StorageServerError> {
         Ok(self.inner.db.get_error(job_id).await?)
     }
@@ -402,9 +411,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobCache::resend_ready_tasks`]'s return values on failure.
+    /// * [`JobCache::resend_ready_tasks`]'s errors.
     pub async fn resend_ready_tasks(&self) -> Result<(), StorageServerError> {
         self.inner.job_cache.resend_ready_tasks().await
     }
@@ -417,12 +426,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageServerError::JobNotFound`] if the job is not in the cache.
-    /// * Forwards [`Self::validate_session`]'s return values on failure.
-    /// * Forwards [`SharedJobControlBlock::create_task_instance`]'s return values on failure.
-    /// * Forwards [`Self::spawn_body`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::validate_session`]'s errors.
+    /// * [`Self::spawn_body`]'s errors.
+    /// * [`SharedJobControlBlock::create_task_instance`]'s errors.
     pub async fn create_task_instance(
         &self,
         session_id: SessionId,
@@ -473,16 +485,19 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageServerError::JobNotFound`] if the job is not in the cache.
-    /// * Forwards [`Self::validate_session`]'s return values on failure.
-    /// * Forwards [`spider_core::types::io::TaskOutputsSerializer::deserialize`]'s return values on
-    ///   failure.
-    /// * Forwards [`SharedJobControlBlock::succeed_task_instance`]'s return values on failure,
-    ///   except [`CacheError::ReportRejected`].
-    /// * Forwards [`Self::fail_rejected_report`]'s return values on failure.
-    /// * Forwards [`Self::spawn_body`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::validate_session`]'s errors.
+    /// * [`Self::spawn_body`]'s errors.
+    /// * [`SharedJobControlBlock::succeed_task_instance`]'s errors, except
+    ///   [`CacheError::ReportRejected`], which fails the task instance instead.
+    /// * [`Self::fail_rejected_report`]'s errors, if the report is rejected.
+    /// * [`spider_core::types::io::TaskOutputsSerializer::deserialize`]'s errors, as
+    ///   [`StorageServerError::Tdl`], with their message in a [`TdlError::DeserializationError`].
     pub async fn succeed_task_instance(
         &self,
         session_id: SessionId,
@@ -554,13 +569,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageServerError::JobNotFound`] if the job is not in the cache.
-    /// * Forwards [`Self::validate_session`]'s return values on failure.
-    /// * Forwards [`SharedJobControlBlock::succeed_commit_task_instance`]'s return values on
-    ///   failure.
-    /// * Forwards [`Self::spawn_body`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::validate_session`]'s errors.
+    /// * [`Self::spawn_body`]'s errors.
+    /// * [`SharedJobControlBlock::succeed_commit_task_instance`]'s errors.
     pub async fn succeed_commit_task_instance(
         &self,
         session_id: SessionId,
@@ -597,13 +614,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageServerError::JobNotFound`] if the job is not in the cache.
-    /// * Forwards [`Self::validate_session`]'s return values on failure.
-    /// * Forwards [`SharedJobControlBlock::succeed_cleanup_task_instance`]'s return values on
-    ///   failure.
-    /// * Forwards [`Self::spawn_body`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::validate_session`]'s errors.
+    /// * [`Self::spawn_body`]'s errors.
+    /// * [`SharedJobControlBlock::succeed_cleanup_task_instance`]'s errors.
     pub async fn succeed_cleanup_task_instance(
         &self,
         session_id: SessionId,
@@ -643,12 +662,15 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageServerError::JobNotFound`] if the job is not in the cache.
-    /// * Forwards [`Self::validate_session`]'s return values on failure.
-    /// * Forwards [`SharedJobControlBlock::fail_task_instance`]'s return values on failure.
-    /// * Forwards [`Self::spawn_body`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::validate_session`]'s errors.
+    /// * [`Self::spawn_body`]'s errors.
+    /// * [`SharedJobControlBlock::fail_task_instance`]'s errors.
     pub async fn fail_task_instance(
         &self,
         session_id: SessionId,
@@ -689,9 +711,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ResourceGroupManagement::add`]'s return values on failure.
+    /// * [`ResourceGroupManagement::add`]'s errors.
     pub async fn add_resource_group(
         &self,
         credentials: ExternalResourceGroupCredentials,
@@ -712,9 +734,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ResourceGroupManagement::add_or_verify`]'s return values on failure.
+    /// * [`ResourceGroupManagement::add_or_verify`]'s errors.
     pub async fn add_or_verify_resource_group(
         &self,
         credentials: ExternalResourceGroupCredentials,
@@ -731,9 +753,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ResourceGroupManagement::verify`]'s return values on failure.
+    /// * [`ResourceGroupManagement::verify`]'s errors, as [`StorageServerError`].
     pub async fn verify_resource_group(
         &self,
         resource_group_id: ResourceGroupId,
@@ -754,9 +776,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`InboundQueueReceiverHandle::recv_tasks`]'s return values on failure.
+    /// * [`InboundQueueReceiverHandle::recv_tasks`]'s errors, as [`CacheError::Internal`].
     pub async fn poll_ready_tasks(
         &self,
         max_tasks: usize,
@@ -777,9 +799,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`InboundQueueReceiverHandle::recv_commits`]'s return values on failure.
+    /// * [`InboundQueueReceiverHandle::recv_commits`]'s errors, as [`CacheError::Internal`].
     pub async fn poll_commit_ready_tasks(
         &self,
         max_tasks: usize,
@@ -800,9 +822,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`InboundQueueReceiverHandle::recv_cleanups`]'s return values on failure.
+    /// * [`InboundQueueReceiverHandle::recv_cleanups`]'s errors, as [`CacheError::Internal`].
     pub async fn poll_cleanup_ready_tasks(
         &self,
         max_tasks: usize,
@@ -826,10 +848,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ExecutionManagerLivenessManagement::register_execution_manager`]'s return
-    ///   values on failure.
+    /// * [`ExecutionManagerLivenessManagement::register_execution_manager`]'s errors.
     pub async fn register_execution_manager(
         &self,
         ip_address: IpAddr,
@@ -853,10 +874,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ExecutionManagerLivenessManagement::update_execution_manager_heartbeat`]'s
-    ///   return values on failure.
+    /// * [`ExecutionManagerLivenessManagement::update_execution_manager_heartbeat`]'s errors.
     pub async fn update_execution_manager_heartbeat(
         &self,
         execution_manager_id: ExecutionManagerId,
@@ -886,10 +906,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SchedulerRegistrationManagement::register_scheduler`]'s return values on
-    ///   failure.
+    /// * [`SchedulerRegistrationManagement::register_scheduler`]'s errors.
     pub async fn register_scheduler(
         &self,
         host: Host,
@@ -939,9 +958,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SchedulerRegistrationManagement::get_schedulers`]'s return values on failure.
+    /// * [`SchedulerRegistrationManagement::get_schedulers`]'s errors, as [`StorageServerError`].
     pub async fn get_schedulers(&self) -> Result<Vec<RegisteredScheduler>, StorageServerError> {
         self.inner
             .db
@@ -967,9 +986,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`JobCache::insert`]'s return values on failure.
+    /// * [`JobCache::insert`]'s errors.
     pub(crate) async fn insert_tree(
         &self,
         root: SharedJobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
@@ -1003,14 +1022,19 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageServerError::Stopping`] if:
     ///   * The service is already shutting down when called, in which case the body is not run.
     ///   * The service is shutting down before the body finishes.
     ///   * The body fails while the service is shutting down without a fatal error.
-    /// * [`InternalError::HandlerBodyFailed`] if the body panicked.
-    /// * Forwards `body`'s return values on failure.
+    /// * [`CacheError::Internal`], as [`StorageServerError`], if the body panicked, with
+    ///   [`InternalError::HandlerBodyFailed`] as its cause.
+    ///
+    /// ## Forwarded from values
+    ///
+    /// * `body`'s errors, which the joined task yields, unless the body fails while the service is
+    ///   shutting down without a fatal error.
     pub(super) async fn spawn_body<ReturnType: Send + 'static>(
         &self,
         body: impl Future<Output = Result<ReturnType, StorageServerError>> + Send + 'static,
@@ -1039,6 +1063,8 @@ impl<
                     );
                     Err(Self::stopping_error())
                 }
+                // yscope-linter: allow(errors-doc-opaque): the body's own result, documented as
+                // `body`'s errors
                 Ok(result) => result,
                 Err(e) => Err(
                     CacheError::Internal(InternalError::HandlerBodyFailed(e.to_string())).into()
@@ -1056,10 +1082,13 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageServerError::BadRequest`] if the job is a child job.
-    /// * Forwards [`ExternalJobOrchestration::get_state_and_parent`]'s return values on failure.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`ExternalJobOrchestration::get_state_and_parent`]'s errors.
     async fn uncached_root_state(&self, job_id: JobId) -> Result<JobState, StorageServerError> {
         let (state, parent_id) = self.inner.db.get_state_and_parent(job_id).await?;
         if parent_id.is_some() {
@@ -1073,7 +1102,7 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`StorageServerError::StaleSession`] if the session IDs don't match.
     fn validate_session(&self, session_id: SessionId) -> Result<(), StorageServerError> {
@@ -1092,9 +1121,9 @@ impl<
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`SharedJobControlBlock::fail_task_instance`]'s return values on failure.
+    /// * [`SharedJobControlBlock::fail_task_instance`]'s errors.
     async fn fail_rejected_report(
         jcb: &SharedJobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
         task_instance_id: TaskInstanceId,

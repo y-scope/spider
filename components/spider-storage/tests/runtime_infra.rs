@@ -334,9 +334,9 @@ impl TestEnv {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`ServiceState::fail_task_instance`]'s return values on failure.
+    /// * [`ServiceState::fail_task_instance`]'s errors, from the failure task.
     ///
     /// # Panics
     ///

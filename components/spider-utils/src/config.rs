@@ -37,10 +37,10 @@ pub trait YamlConfig: DeserializeOwned {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`File::open`]'s return values as [`ConfigError::Io`] on failure.
-    /// * Forwards [`yaml_serde::from_reader`]'s return values as [`ConfigError::Parse`] on failure.
+    /// * [`File::open`]'s errors, converted into [`ConfigError::Io`].
+    /// * [`yaml_serde::from_reader`]'s errors, converted into [`ConfigError::Parse`].
     fn from_yaml_file(path: &Path) -> Result<Self, ConfigError> {
         let file = File::open(path)?;
         let config = yaml_serde::from_reader(file)?;
@@ -69,9 +69,9 @@ impl EndpointConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`Endpoint::from_shared`]'s return values on failure.
+    /// * [`Endpoint::from_shared`]'s errors.
     pub fn endpoint(&self) -> Result<Endpoint, tonic::transport::Error> {
         Endpoint::from_shared(format!("http://{}:{}", self.host, self.port))
     }

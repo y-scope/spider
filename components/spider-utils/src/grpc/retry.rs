@@ -54,9 +54,9 @@ impl Default for RetryConfig {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards `grpc_call`'s return values on failure if:
+/// * `grpc_call`'s errors, if:
 ///   * The error is rejected by `is_retriable`.
 ///   * The retry budget is exhausted.
 pub async fn execute_with_retry<
@@ -100,9 +100,9 @@ pub async fn execute_with_retry<
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`execute_with_retry`]'s return values on failure.
+/// * [`execute_with_retry`]'s errors.
 pub async fn call_with_retry<
     ResponseType,
     GrpcCall: FnMut() -> FutureType,

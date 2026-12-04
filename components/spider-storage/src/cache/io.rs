@@ -26,10 +26,10 @@ impl InputReader {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`InternalError::TaskInputNotReady`] if the value payload is not ready (i.e., it is
-    ///   `None`).
+    /// * [`InternalError::TaskInputNotReady`], as [`CacheError::Internal`], if the value payload is
+    ///   not ready (i.e., it is `None`).
     pub async fn read_as_task_input(&self) -> Result<TaskInput, CacheError> {
         match self {
             Self::Value(value_reader) => value_reader.read().await.as_ref().map_or_else(

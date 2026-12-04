@@ -44,10 +44,15 @@ impl ExecutionSuccessOutcome {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
-    /// * [`ExecutionSuccessDecodeError`] if either frame is malformed, a child payload is missing
-    ///   its pair, or bytes follow the second frame.
+    /// * [`ExecutionSuccessDecodeError`] if bytes follow the second frame or a child payload is
+    ///   missing its pair, with a [`WireError::InvalidFormat`] as its cause.
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`WireFrameBuilder::unframe_payload_slices`]'s errors, as [`ExecutionSuccessDecodeError`],
+    ///   if either frame is malformed.
     pub fn from_wire(mut bytes: Vec<u8>) -> Result<Self, ExecutionSuccessDecodeError> {
         let to_decode_error = ExecutionSuccessDecodeError::new;
         let (_, remaining) =
@@ -112,9 +117,9 @@ impl ExecutionSuccessOutcome {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * Forwards [`WireFrameBuilder::append_payload`]'s return values on failure.
+    /// * [`WireFrameBuilder::append_payload`]'s errors.
     fn into_wire(self) -> Result<Vec<u8>, WireError> {
         let mut builder = WireFrameBuilder::with_prefix(self.outputs);
         for child in self.children {
@@ -159,7 +164,9 @@ pub trait Task {
     ///
     /// # Errors
     ///
-    /// Returns a [`TdlError`] on failure.
+    /// ## Returned directly
+    ///
+    /// * [`TdlError`] if the task fails.
     fn execute(ctx: TaskContext, params: Self::Params) -> Result<Self::Return, TdlError>;
 
     /// Serializes the return tuple into wire-format bytes.
@@ -174,9 +181,9 @@ pub trait Task {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Forwarded from calls
     ///
-    /// * [`TdlError::SerializationError`] if it fails to serialize the return tuple.
+    /// * [`TaskOutputsSerializer::from_tuple`]'s errors, as [`TdlError::SerializationError`].
     fn serialize_return(result: &Self::Return) -> Result<Vec<u8>, TdlError> {
         TaskOutputsSerializer::from_tuple(result)
             .map_err(|e| TdlError::SerializationError(e.to_string()))

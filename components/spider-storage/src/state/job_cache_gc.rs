@@ -33,7 +33,7 @@ impl JobCacheGcConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if:
+    /// ## Returned directly
     ///
     /// * [`InternalError::JobCacheGcInvalidConfig`] if `terminated_job_retention_sec` or
     ///   `gc_interval_sec` is zero.
@@ -100,9 +100,9 @@ impl JobCacheGcHandle {
 ///
 /// # Errors
 ///
-/// Returns an error if:
+/// ## Forwarded from calls
 ///
-/// * Forwards [`JobCacheGcConfig::validate`]'s return values on failure.
+/// * [`JobCacheGcConfig::validate`]'s errors.
 pub fn create_job_cache_gc<
     InboundQueueSenderType: InboundQueueSender + 'static,
     TaskInstancePoolConnectorType: TaskInstancePoolConnector + 'static,
