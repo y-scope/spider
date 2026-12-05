@@ -143,6 +143,9 @@ pub struct MockDbConnector {
     /// read anything.
     pub injected_state_and_parent_errors: Arc<Mutex<VecDeque<DbError>>>,
 
+    /// The jobs that the next load of the recoverable jobs returns.
+    pub recoverable_jobs: Arc<Mutex<Vec<RecoverableJobContext>>>,
+
     pub resource_groups: Arc<DashMap<ResourceGroupId, ExternalResourceGroupCredentials>>,
     pub resource_group_ids: Arc<DashMap<String, ResourceGroupId>>,
     pub next_resource_group_id: Arc<AtomicUsize>,
@@ -305,7 +308,9 @@ impl InternalJobOrchestration for MockDbConnector {
     }
 
     async fn get_recoverable_jobs(&self) -> Result<Vec<RecoverableJobContext>, DbError> {
-        Ok(Vec::new())
+        Ok(std::mem::take(&mut *self.recoverable_jobs.lock().expect(
+            "the recoverable jobs' mutex should not be poisoned",
+        )))
     }
 
     async fn count_children_by_state(
@@ -508,6 +513,7 @@ impl Default for MockDbConnector {
             injected_transition_errors: Arc::new(Mutex::new(VecDeque::new())),
             injected_child_id_counts: Arc::new(Mutex::new(VecDeque::new())),
             injected_state_and_parent_errors: Arc::new(Mutex::new(VecDeque::new())),
+            recoverable_jobs: Arc::new(Mutex::new(Vec::new())),
             resource_groups: Arc::new(DashMap::new()),
             resource_group_ids: Arc::new(DashMap::new()),
             next_resource_group_id: Arc::new(AtomicUsize::new(1)),

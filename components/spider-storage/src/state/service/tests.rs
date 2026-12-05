@@ -452,6 +452,7 @@ async fn cancel_job_enqueues_cleanup_task_of_recovered_commit_ready_job() -> any
                 &create_test_serialized_outputs(),
             )?),
             None,
+            0,
         )?,
         sender,
         MockTaskInstancePoolConnector,

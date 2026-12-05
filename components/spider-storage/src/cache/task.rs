@@ -183,14 +183,15 @@ impl TaskGraph {
         self.cleanup_task.is_some()
     }
 
-    /// Recovers a task graph from the commit-ready state.
+    /// Recovers the task graph of a job whose regular tasks are done: a job in the commit-ready
+    /// state, or blocking on its children.
     ///
     /// # Returns
     ///
-    /// The task graph with task outputs, the commit task, and the cleanup task (if any) recovered,
-    /// while the underlying task graph is initialized to empty.
-    pub(super) fn recover_from_commit_ready(
-        commit_task_descriptor: TerminationTaskDescriptor,
+    /// The task graph with task outputs, the commit task (if any), and the cleanup task (if any)
+    /// recovered, while the underlying task graph is initialized to empty.
+    pub(super) fn recover_without_regular_tasks(
+        commit_task_descriptor: Option<TerminationTaskDescriptor>,
         cleanup_task_descriptor: Option<TerminationTaskDescriptor>,
         outputs: Vec<TaskOutput>,
     ) -> Self {
@@ -201,9 +202,7 @@ impl TaskGraph {
         Self {
             tasks: vec![],
             outputs,
-            commit_task: Some(SharedTerminationTaskControlBlock::create(
-                commit_task_descriptor,
-            )),
+            commit_task: commit_task_descriptor.map(SharedTerminationTaskControlBlock::create),
             cleanup_task: cleanup_task_descriptor.map(SharedTerminationTaskControlBlock::create),
         }
     }

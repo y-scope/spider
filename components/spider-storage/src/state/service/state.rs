@@ -48,7 +48,9 @@ use crate::state::CommitterEnv;
 use crate::state::JobCache;
 use crate::state::JobCacheGcHandle;
 use crate::state::StorageServerError;
+use crate::state::recovery::RecoveredJobTree;
 use crate::state::spawn_committer;
+use crate::state::tree_committer::spawn_recovered_committer;
 use crate::task_instance_pool::TaskInstancePoolConnector;
 use crate::test_hooks::HookContext;
 use crate::test_hooks::HookPoint;
@@ -1074,6 +1076,39 @@ impl<
         }
     }
 
+    /// Factory function.
+    ///
+    /// Creates the service state as [`Self::new`] does, then, for each tree of `recovered_trees`:
+    ///
+    /// * Inserts the control blocks of the tree's non-terminal jobs into the cache.
+    /// * Spawns into the service's task tracker the tree's committer.
+    ///
+    /// # Returns
+    ///
+    /// The newly created [`ServiceState`], with the recovered trees, on success.
+    ///
+    /// # Errors
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`Self::recover_job_tree`]'s errors.
+    pub(in crate::state) async fn recover(
+        params: ServiceStateParams<
+            InboundQueueSenderType,
+            DbConnectorType,
+            TaskInstancePoolConnectorType,
+        >,
+        recovered_trees: Vec<
+            RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+        >,
+    ) -> Result<Self, StorageServerError> {
+        let service_state = Self::new(params);
+        for tree in recovered_trees {
+            service_state.recover_job_tree(tree).await?;
+        }
+        Ok(service_state)
+    }
+
     /// Reads a job that is not in the cache from the database, and rejects it if it is not a root.
     ///
     /// # Returns
@@ -1095,6 +1130,31 @@ impl<
             return Err(not_a_root_job(job_id));
         }
         Ok(state)
+    }
+
+    /// Inserts the control blocks of the non-terminal jobs of `tree`, a recovered tree, into the
+    /// cache, and spawns into the service's task tracker the tree's committer.
+    ///
+    /// # Errors
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`JobCache::insert_many`]'s errors, as [`CacheError`].
+    async fn recover_job_tree(
+        &self,
+        tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+    ) -> Result<(), StorageServerError> {
+        self.inner
+            .job_cache
+            .insert_many(tree.jcbs().to_vec())
+            .await
+            .map_err(CacheError::from)?;
+        spawn_recovered_committer(
+            &self.inner.task_tracker,
+            self.inner.committer_env.clone(),
+            tree,
+        );
+        Ok(())
     }
 
     /// Validates that the given `session_id` matches the session ID captured at service creation
