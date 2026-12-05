@@ -95,7 +95,8 @@ impl<
 ///
 /// # Returns
 ///
-/// The recovered trees, by ascending root ID, on success.
+/// The recovered trees, in no particular order (the order that their recoveries finish), on
+/// success.
 ///
 /// # Errors
 ///
@@ -128,9 +129,7 @@ pub(super) async fn recover_trees<
             hooks.clone(),
         ));
     }
-    let mut recovered_trees = join_fail_fast(tree_recoveries).await?;
-    recovered_trees.sort_unstable_by_key(|tree| tree.root_id().get());
-    Ok(recovered_trees)
+    join_fail_fast(tree_recoveries).await
 }
 
 /// Recovers `tree` from the contexts of its loaded jobs:
@@ -275,7 +274,7 @@ mod tests {
     const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn recovered_trees_are_returned_by_ascending_root_id() -> anyhow::Result<()> {
+    async fn every_recovered_tree_is_returned_exactly_once() -> anyhow::Result<()> {
         const NUM_TREES: u64 = 64;
 
         let db = MockDbConnector::default();
@@ -306,13 +305,12 @@ mod tests {
             &TestHooks::default(),
         )
         .await?;
-        assert_eq!(
-            recovered_trees
-                .iter()
-                .map(RecoveredJobTree::root_id)
-                .collect::<Vec<_>>(),
-            (1..=NUM_TREES).map(JobId::from).collect::<Vec<_>>()
-        );
+        let mut root_ids = recovered_trees
+            .iter()
+            .map(|tree| tree.root_id().get())
+            .collect::<Vec<_>>();
+        root_ids.sort_unstable();
+        assert_eq!(root_ids, (1..=NUM_TREES).collect::<Vec<_>>());
         Ok(())
     }
 
