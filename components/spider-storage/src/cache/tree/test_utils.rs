@@ -6,9 +6,9 @@ use spider_core::types::id::ResourceGroupId;
 
 use crate::cache::task::PreparedChild;
 use crate::cache::tree::Lane;
-use crate::cache::tree::RecoveredRow;
 use crate::cache::tree::TreeEvent;
 use crate::cache::tree::TreeEventKind;
+use crate::cache::tree::recovery::RecoveredRow;
 use crate::db::JobLineage;
 use crate::db::RecoverableJobContext;
 use crate::job_submission::create_validated_submission;

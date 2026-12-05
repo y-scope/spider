@@ -9,28 +9,6 @@ use crate::cache::tree::TreeStructure;
 use crate::db::JobLineage;
 use crate::db::RecoverableJobContext;
 
-/// A job row loaded at startup, as a tree's rebuild sees it.
-pub struct RecoveredRow {
-    pub(super) id: JobId,
-    pub(super) lineage: Option<JobLineage>,
-    pub(super) state: JobState,
-    pub(super) has_commit: bool,
-    pub(super) has_cleanup: bool,
-}
-
-impl From<&RecoverableJobContext> for RecoveredRow {
-    fn from(context: &RecoverableJobContext) -> Self {
-        let task_graph = context.submission().task_graph();
-        Self {
-            id: context.id(),
-            lineage: context.lineage(),
-            state: context.state().job_state(),
-            has_commit: task_graph.get_commit_task_descriptor().is_some(),
-            has_cleanup: task_graph.get_cleanup_task_descriptor().is_some(),
-        }
-    }
-}
-
 /// The loaded jobs of one job tree.
 pub struct LoadedTree {
     root_id: JobId,
@@ -72,8 +50,7 @@ impl LoadedTree {
     /// [`TreeStructure::from_rows`]).
     #[must_use]
     pub(crate) fn rebuild_structure(&self) -> TreeStructure {
-        let rows: Vec<RecoveredRow> = self.contexts.iter().map(RecoveredRow::from).collect();
-        TreeStructure::from_rows(self.root_id, rows.iter())
+        TreeStructure::from_rows(self.root_id, self.contexts.iter().map(RecoveredRow::from))
     }
 
     /// # Returns
@@ -85,6 +62,29 @@ impl LoadedTree {
     #[must_use]
     pub(crate) fn into_parts(self) -> (JobId, Vec<RecoverableJobContext>) {
         (self.root_id, self.contexts)
+    }
+}
+
+/// A job row loaded at startup, as a tree's rebuild sees it.
+#[derive(Clone)]
+pub(super) struct RecoveredRow {
+    pub(super) id: JobId,
+    pub(super) lineage: Option<JobLineage>,
+    pub(super) state: JobState,
+    pub(super) has_commit: bool,
+    pub(super) has_cleanup: bool,
+}
+
+impl From<&RecoverableJobContext> for RecoveredRow {
+    fn from(context: &RecoverableJobContext) -> Self {
+        let task_graph = context.submission().task_graph();
+        Self {
+            id: context.id(),
+            lineage: context.lineage(),
+            state: context.state().job_state(),
+            has_commit: task_graph.get_commit_task_descriptor().is_some(),
+            has_cleanup: task_graph.get_cleanup_task_descriptor().is_some(),
+        }
     }
 }
 

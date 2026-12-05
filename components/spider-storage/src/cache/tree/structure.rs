@@ -8,10 +8,10 @@ use spider_core::types::id::JobId;
 
 use crate::cache::error::InternalError;
 use crate::cache::tree::Plan;
-use crate::cache::tree::RecoveredRow;
 use crate::cache::tree::TreeEvent;
 use crate::cache::tree::planner::Admission;
 use crate::cache::tree::planner::RoundPlanner;
+use crate::cache::tree::recovery::RecoveredRow;
 
 /// The structure of a tree: its root's ID, and its non-terminal jobs and their states.
 #[derive(Debug)]
@@ -232,17 +232,13 @@ impl TreeStructure {
     /// * Each node counts its children among the rows that are not [`JobState::CleanupReady`] as
     ///   its active children.
     ///
-    /// # Type Parameters
-    ///
-    /// * `'row_lifetime` - The lifetime of the rows.
-    ///
     /// # Returns
     ///
     /// The rebuilt structure.
     #[must_use]
-    pub(super) fn from_rows<'row_lifetime>(
+    pub(super) fn from_rows(
         root_id: JobId,
-        rows: impl Iterator<Item = &'row_lifetime RecoveredRow> + Clone,
+        rows: impl Iterator<Item = RecoveredRow> + Clone,
     ) -> Self {
         let mut nodes: HashMap<JobId, TreeNode> = rows
             .clone()
@@ -375,7 +371,6 @@ mod tests {
     use crate::cache::tree::Lane;
     use crate::cache::tree::Plan;
     use crate::cache::tree::Publication;
-    use crate::cache::tree::RecoveredRow;
     use crate::cache::tree::RoundOutcome;
     use crate::cache::tree::TreeEvent;
     use crate::cache::tree::TreeEventKind;
@@ -383,6 +378,7 @@ mod tests {
     use crate::cache::tree::TreeNode;
     use crate::cache::tree::TreeStructure;
     use crate::cache::tree::Violation;
+    use crate::cache::tree::recovery::RecoveredRow;
     use crate::cache::tree::test_utils::REGISTRATION_OUTPUT;
     use crate::cache::tree::test_utils::ROOT_ID;
     use crate::cache::tree::test_utils::ROOT_ROW;
@@ -552,7 +548,7 @@ mod tests {
                 row(5, 1, JobState::CleanupReady),
                 row(7, 6, JobState::CleanupReady),
             ]
-            .iter(),
+            .into_iter(),
         );
         let node = |state, parent: Option<u64>, num_active_children| TreeNode {
             state,
