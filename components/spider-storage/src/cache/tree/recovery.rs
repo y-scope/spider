@@ -14,28 +14,6 @@ use crate::db::JobLineage;
 use crate::db::JobStateUpdate;
 use crate::db::RecoverableJobContext;
 
-/// A job row loaded at startup, as a tree's rebuild sees it.
-pub struct RecoveredRow {
-    pub(super) id: JobId,
-    pub(super) lineage: Option<JobLineage>,
-    pub(super) state: JobState,
-    pub(super) has_commit: bool,
-    pub(super) has_cleanup: bool,
-}
-
-impl From<&RecoverableJobContext> for RecoveredRow {
-    fn from(context: &RecoverableJobContext) -> Self {
-        let task_graph = context.submission().task_graph();
-        Self {
-            id: context.id(),
-            lineage: context.lineage(),
-            state: context.state().job_state(),
-            has_commit: task_graph.get_commit_task_descriptor().is_some(),
-            has_cleanup: task_graph.get_cleanup_task_descriptor().is_some(),
-        }
-    }
-}
-
 /// The failure of a tree that breaks a tree invariant.
 #[derive(Debug)]
 pub struct TreeFailure {
@@ -173,12 +151,10 @@ impl LoadedTree {
     ///
     /// * [`TreeFailure`] if the tree breaks a tree invariant.
     pub(crate) fn check(&self) -> Result<TreeStructure, TreeFailure> {
-        let rows: Vec<RecoveredRow> = self
-            .jobs
-            .iter()
-            .map(|job| RecoveredRow::from(&job.context))
-            .collect();
-        let structure = TreeStructure::from_rows(self.root_id, rows.iter());
+        let structure = TreeStructure::from_rows(
+            self.root_id,
+            self.jobs.iter().map(|job| RecoveredRow::from(&job.context)),
+        );
         let Some(violation) = self
             .check_jobs()
             .and_then(|()| structure.check_invariants())
@@ -187,15 +163,17 @@ impl LoadedTree {
             return Ok(structure);
         };
         let error_message = format!("tree invariant violation: {violation}");
-        let updates = rows
+        let updates = self
+            .jobs
             .iter()
-            .map(|row| {
-                if row.state == JobState::Ready {
-                    JobStateUpdate::new(row.id, JobState::Ready, JobState::Cancelled)
+            .map(|job| {
+                let (job_id, state) = (job.context.id(), job.context.state().job_state());
+                if state == JobState::Ready {
+                    JobStateUpdate::new(job_id, JobState::Ready, JobState::Cancelled)
                 } else {
                     JobStateUpdate {
                         error_message: Some(error_message.clone()),
-                        ..JobStateUpdate::new(row.id, row.state, JobState::Failed)
+                        ..JobStateUpdate::new(job_id, state, JobState::Failed)
                     }
                 }
             })
@@ -277,6 +255,29 @@ impl LoadedTree {
     }
 }
 
+/// A job row loaded at startup, as a tree's rebuild sees it.
+#[derive(Clone)]
+pub(super) struct RecoveredRow {
+    pub(super) id: JobId,
+    pub(super) lineage: Option<JobLineage>,
+    pub(super) state: JobState,
+    pub(super) has_commit: bool,
+    pub(super) has_cleanup: bool,
+}
+
+impl From<&RecoverableJobContext> for RecoveredRow {
+    fn from(context: &RecoverableJobContext) -> Self {
+        let task_graph = context.submission().task_graph();
+        Self {
+            id: context.id(),
+            lineage: context.lineage(),
+            state: context.state().job_state(),
+            has_commit: task_graph.get_commit_task_descriptor().is_some(),
+            has_cleanup: task_graph.get_cleanup_task_descriptor().is_some(),
+        }
+    }
+}
+
 /// A loaded job of a tree, with its child rows.
 struct LoadedJob {
     context: RecoverableJobContext,
@@ -329,8 +330,8 @@ mod tests {
     use spider_core::types::id::JobId;
 
     use super::ChildRows;
+    use super::RecoveredRow;
     use crate::cache::tree::LoadedTree;
-    use crate::cache::tree::RecoveredRow;
     use crate::cache::tree::test_utils::ROOT_ROW;
     use crate::cache::tree::test_utils::lineage;
     use crate::cache::tree::test_utils::load;

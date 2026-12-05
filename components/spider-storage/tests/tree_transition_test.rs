@@ -12,6 +12,7 @@ use spider_storage::db::InternalJobOrchestration;
 use spider_storage::db::JobLineage;
 use spider_storage::db::JobStateUpdate;
 use spider_storage::db::MariaDbStorageConnector;
+use spider_storage::db::RecoverableJobParts;
 use spider_storage::db::TreeTransition;
 use sqlx::Row;
 
@@ -650,7 +651,13 @@ async fn recoverable_jobs(
         .await?
         .into_iter()
         .map(|context| {
-            let (id, _, state, _, lineage, depth) = context.into_parts();
+            let RecoverableJobParts {
+                id,
+                state,
+                lineage,
+                depth,
+                ..
+            } = context.into_parts();
             (id, state.job_state(), lineage, depth)
         })
         .collect();

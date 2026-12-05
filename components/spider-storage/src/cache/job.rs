@@ -36,6 +36,7 @@ use crate::cache::tree::TreeEventKind;
 use crate::cache::tree::TreeEventOutcome;
 use crate::cache::tree::TreeNode;
 use crate::db::RecoverableJobContext;
+use crate::db::RecoverableJobParts;
 use crate::db::RecoverableJobState;
 use crate::inbound_queue::InboundQueueSender;
 use crate::job_submission::ValidatedJobSubmission;
@@ -185,8 +186,14 @@ impl<
         hooks: TestHooks,
         tree: TreeControlBlock,
     ) -> Result<Self, CacheError> {
-        let (id, resource_group_id, recoverable_state, submission, lineage, depth) =
-            recoverable_job_context.into_parts();
+        let RecoverableJobParts {
+            id,
+            resource_group_id,
+            state: recoverable_state,
+            submission,
+            lineage,
+            depth,
+        } = recoverable_job_context.into_parts();
         let state = recoverable_state.job_state();
         let (num_incomplete_tasks, task_graph) = match recoverable_state {
             RecoverableJobState::Ready | RecoverableJobState::Running => {

@@ -11,8 +11,8 @@ use spider_core::job::JobState;
 use spider_core::types::id::JobId;
 
 use crate::cache::tree::LoadedTree;
-use crate::cache::tree::RecoveredRow;
 use crate::cache::tree::TreeFailure;
+use crate::cache::tree::recovery::RecoveredRow;
 use crate::cache::tree::test_utils::load;
 use crate::db::JobLineage;
 

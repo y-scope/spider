@@ -111,19 +111,11 @@ impl<
 ///
 /// # Errors
 ///
-/// ## Returned directly
-///
-/// * [`CacheError::ServiceStopping`] if the task recovering a tree is cancelled.
-/// * [`InternalError::TreeRecoveryPanicked`] if the task recovering a tree panics.
-///
 /// ## Forwarded from calls
 ///
 /// * [`InternalJobOrchestration::get_recoverable_jobs`]'s errors.
 /// * [`InternalJobOrchestration::count_children_by_state`]'s errors.
-///
-/// ## Forwarded from values
-///
-/// * The errors of the tasks recovering the trees, which are [`recover_tree`]'s errors.
+/// * [`join_fail_fast`]'s errors, with [`recover_tree`]'s errors as the errors of the tasks.
 pub(super) async fn recover_trees<
     InboundQueueSenderType: InboundQueueSender + 'static,
     DbConnectorType: InternalJobOrchestration + 'static,
@@ -152,14 +144,11 @@ pub(super) async fn recover_trees<
             hooks.clone(),
         ));
     }
-    let mut recovered_trees = Vec::with_capacity(tree_recoveries.len());
-    while let Some(join_result) = tree_recoveries.join_next().await {
-        // yscope-linter: allow(errors-doc-opaque): each task's result carries `recover_tree`'s
-        // errors, documented under `Forwarded from values`
-        if let Some(recovered_tree) = join_result.map_err(recovery_join_error_to_cache_error)?? {
-            recovered_trees.push(recovered_tree);
-        }
-    }
+    let mut recovered_trees: Vec<_> = join_fail_fast(tree_recoveries)
+        .await?
+        .into_iter()
+        .flatten()
+        .collect();
     recovered_trees.sort_unstable_by_key(|tree| tree.root_id().get());
     Ok(recovered_trees)
 }
@@ -306,6 +295,39 @@ async fn fail_tree<DbConnectorType: InternalJobOrchestration>(
     Ok(failed_job_ids)
 }
 
+/// Joins the tasks of `tasks` as they finish. On the first task that fails, returns its failure and
+/// aborts the other tasks without waiting for them.
+///
+/// # Type Parameters
+///
+/// * `OutputType` - The output type of a task that succeeds.
+///
+/// # Returns
+///
+/// The outputs of the tasks, in the order that the tasks finish, on success.
+///
+/// # Errors
+///
+/// ## Returned directly
+///
+/// * [`CacheError::ServiceStopping`] if a task is cancelled.
+/// * [`InternalError::TreeRecoveryPanicked`] if a task panics.
+///
+/// ## Forwarded from values
+///
+/// * The error of the first task that returns one.
+async fn join_fail_fast<OutputType: 'static>(
+    mut tasks: JoinSet<Result<OutputType, StorageServerError>>,
+) -> Result<Vec<OutputType>, StorageServerError> {
+    let mut outputs = Vec::with_capacity(tasks.len());
+    while let Some(join_result) = tasks.join_next().await {
+        // yscope-linter: allow(errors-doc-opaque): each task's result carries the task's error,
+        // documented under `Forwarded from values`
+        outputs.push(join_result.map_err(recovery_join_error_to_cache_error)??);
+    }
+    Ok(outputs)
+}
+
 /// # Returns
 ///
 /// The cache error of `join_error`, the failure of the task that recovers a tree:
@@ -322,8 +344,11 @@ fn recovery_join_error_to_cache_error(join_error: JoinError) -> CacheError {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use spider_core::job::JobState;
     use spider_core::types::id::ResourceGroupId;
+    use tokio::sync::oneshot;
 
     use super::*;
     use crate::db::JobLineage;
@@ -334,6 +359,8 @@ mod tests {
     use crate::state::test_utils::MockTaskInstancePoolConnector;
     use crate::state::test_utils::create_test_task_graph;
     use crate::state::test_utils::create_test_task_graph_input;
+
+    const JOIN_TIMEOUT: Duration = Duration::from_secs(10);
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn recovered_trees_are_returned_by_ascending_root_id() -> anyhow::Result<()> {
@@ -528,6 +555,54 @@ mod tests {
         );
         let errors: Vec<JobId> = db.errors.iter().map(|entry| *entry.key()).collect();
         assert_eq!(errors, []);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_task_fails_the_join_at_once_and_aborts_the_pending_tasks()
+    -> anyhow::Result<()> {
+        const FAILED_JOB_ID: JobId = JobId::from(7);
+
+        let (dropped_sender, dropped_receiver) = oneshot::channel::<()>();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async move {
+            let _dropped_sender = dropped_sender;
+            std::future::pending::<Result<(), StorageServerError>>().await
+        });
+        tasks.spawn(async { Err(StorageServerError::JobNotFound(FAILED_JOB_ID)) });
+
+        let result = tokio::time::timeout(JOIN_TIMEOUT, join_fail_fast(tasks)).await?;
+        assert!(
+            matches!(
+                result,
+                Err(StorageServerError::JobNotFound(job_id)) if job_id == FAILED_JOB_ID
+            ),
+            "the join should fail with the failed task's error, got {result:?}"
+        );
+        assert!(
+            tokio::time::timeout(JOIN_TIMEOUT, dropped_receiver)
+                .await?
+                .is_err(),
+            "the pending task should be aborted"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_panicked_task_fails_the_join_as_a_panicked_tree_recovery() -> anyhow::Result<()> {
+        let mut tasks: JoinSet<Result<(), StorageServerError>> = JoinSet::new();
+        tasks.spawn(async { panic!("the tree recovery panics") });
+
+        let result = tokio::time::timeout(JOIN_TIMEOUT, join_fail_fast(tasks)).await?;
+        assert!(
+            matches!(
+                &result,
+                Err(StorageServerError::Cache(CacheError::Internal(
+                    InternalError::TreeRecoveryPanicked(join_error)
+                ))) if join_error.is_panic()
+            ),
+            "the join should fail with a panicked tree recovery, got {result:?}"
+        );
         Ok(())
     }
 }

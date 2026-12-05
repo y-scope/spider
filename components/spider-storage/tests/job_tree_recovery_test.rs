@@ -28,6 +28,7 @@ use crate::runtime_infra::StoppedEnv;
 use crate::runtime_infra::TestEnv;
 use crate::runtime_infra::assert_job_result;
 use crate::runtime_infra::assert_stale;
+use crate::runtime_infra::join;
 use crate::runtime_infra::reached;
 use crate::runtime_infra::task_outputs;
 use crate::runtime_infra::value;
@@ -151,10 +152,7 @@ impl TestEnv {
             );
         };
         assert_rejected(self.service.start_job(child_id).await, "the start");
-        assert_rejected(
-            self.service.cancel_job(child_id).await.map(|_| ()),
-            "the cancel",
-        );
+        assert_rejected(self.cancel(child_id).await.map(|_| ()), "the cancel");
         assert_rejected(
             self.service.get_job_outputs(child_id).await.map(|_| ()),
             "the outputs",
@@ -809,6 +807,21 @@ async fn a_restart_recovers_each_live_tree_with_its_own_committer() -> anyhow::R
     env.drain_lane(Lane::Task, &ready_tasks).await;
     env.assert_lanes_empty().await;
 
+    let [held_child_id, first_peer_id] = first_child_ids;
+    let held_round = env.pause(
+        HookPoint::CommitterRoundAfterDbWrite,
+        HookFilter::job(held_child_id),
+    );
+    let task_instance_id = env.create_instance(held_child_id, TaskId::Index(0)).await;
+    let held_report_join_handle = tokio::spawn(env.task_success(
+        held_child_id,
+        0,
+        task_instance_id,
+        &value(0x70, 0),
+        Vec::new(),
+    ));
+    reached(&held_round, 1).await;
+
     for (index, child_id) in second_child_ids.iter().enumerate() {
         assert_eq!(
             env.run_task(*child_id, 0, &value(0x60, index)).await,
@@ -823,20 +836,28 @@ async fn a_restart_recovers_each_live_tree_with_its_own_committer() -> anyhow::R
             .await?,
         JobState::Succeeded
     );
+    env.assert_quiescent(second_root_id).await;
+    assert!(
+        !held_report_join_handle.is_finished(),
+        "the report of the first tree should still be held"
+    );
     env.assert_job_state(first_root_id, JobState::BlockingOnChildren)
         .await;
 
-    for (index, child_id) in first_child_ids.iter().enumerate() {
-        assert_eq!(
-            env.run_task(*child_id, 0, &value(0x70, index)).await,
-            JobState::Succeeded
-        );
-    }
+    held_round.release();
+    assert_job_result(
+        &join(held_report_join_handle).await,
+        JobState::Succeeded,
+        "the held report",
+    );
+    assert_eq!(
+        env.run_task(first_peer_id, 0, &value(0x70, 1)).await,
+        JobState::Succeeded
+    );
     env.assert_job_state(first_root_id, JobState::Succeeded)
         .await;
     env.assert_lanes_empty().await;
     env.assert_quiescent(first_root_id).await;
-    env.assert_quiescent(second_root_id).await;
     env.finish().await;
     Ok(())
 }
