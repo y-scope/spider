@@ -113,33 +113,17 @@ impl RecoverableJobContext {
 
     /// # Returns
     ///
-    /// A tuple containing:
-    ///
-    /// * The job's ID.
-    /// * The job's resource group ID.
-    /// * The job's state, with the data that the state needs.
-    /// * The job's submission.
-    /// * The job's parent and its tree's root, or [`None`] for a root.
-    /// * The job's depth in its tree, 0 for a root.
+    /// The parts of the context.
     #[must_use]
-    pub fn into_parts(
-        self,
-    ) -> (
-        JobId,
-        ResourceGroupId,
-        RecoverableJobState,
-        ValidatedJobSubmission,
-        Option<JobLineage>,
-        u32,
-    ) {
-        (
-            self.id,
-            self.resource_group_id,
-            self.state,
-            self.submission,
-            self.lineage,
-            self.depth,
-        )
+    pub fn into_parts(self) -> RecoverableJobParts {
+        RecoverableJobParts {
+            id: self.id,
+            resource_group_id: self.resource_group_id,
+            state: self.state,
+            submission: self.submission,
+            lineage: self.lineage,
+            depth: self.depth,
+        }
     }
 
     #[must_use]
@@ -151,6 +135,23 @@ impl RecoverableJobContext {
     pub(crate) const fn lineage(&self) -> Option<JobLineage> {
         self.lineage
     }
+}
+
+/// The parts of a [`RecoverableJobContext`].
+pub struct RecoverableJobParts {
+    pub id: JobId,
+    pub resource_group_id: ResourceGroupId,
+
+    /// The job's state, with the data that the state needs.
+    pub state: RecoverableJobState,
+
+    pub submission: ValidatedJobSubmission,
+
+    /// The job's parent and its tree's root, or [`None`] for a root.
+    pub lineage: Option<JobLineage>,
+
+    /// The job's depth in its tree, 0 for a root.
+    pub depth: u32,
 }
 
 /// The state of a recoverable job, with the data that the state needs.

@@ -479,6 +479,7 @@ mod tests {
     use crate::db::DbError;
     use crate::db::JobLineage;
     use crate::db::RecoverableJobContext;
+    use crate::db::RecoverableJobParts;
     use crate::db::RecoverableJobState;
     use crate::job_submission::compress_job_inputs;
     use crate::job_submission::compress_task_graph;
@@ -584,8 +585,13 @@ mod tests {
                 },
             ),
         ] {
-            let (id, _, state, _, lineage, depth) =
-                RecoverableJobContext::try_from(row)?.into_parts();
+            let RecoverableJobParts {
+                id,
+                state,
+                lineage,
+                depth,
+                ..
+            } = RecoverableJobContext::try_from(row)?.into_parts();
             assert_eq!(
                 (id, lineage, depth, state),
                 (JOB_ID, expected_lineage, expected_depth, expected_state),
