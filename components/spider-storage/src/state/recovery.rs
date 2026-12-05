@@ -88,18 +88,22 @@ impl<
 /// 2. Groups the jobs into trees by their roots.
 /// 3. Checks every tree, and rebuilds the structure of each healthy one (see
 ///    [`LoadedTree::check`]).
-/// 4. Fails every broken tree as a whole, all in one fenced transaction (see [`fail_trees`]).
-/// 5. Recovers the healthy trees in parallel, each in its own task (see [`recover_tree`]).
+/// 4. Starts recovering each healthy tree as soon as it passes its check, each in its own task (see
+///    [`recover_tree`]). The healthy trees recover in parallel, and may recover while the failures
+///    of the broken trees are written.
+/// 5. Fails every broken tree as a whole, all in one fenced transaction (see [`fail_trees`]).
+/// 6. Waits for the recoveries of the healthy trees.
 ///
 /// A broken tree doesn't fail the startup. Otherwise, the recovery is fail-fast:
 ///
 /// * A corrupted row (see [`InternalJobOrchestration::get_recoverable_jobs`]) fails every startup
 ///   before any tree is checked, until an operator fixes or removes the row.
 /// * A failed write of the broken trees' failures fails the startup and writes none of them, so
-///   that the next startup checks them all again.
+///   that the next startup checks them all again. The recoveries of the healthy trees, which have
+///   no side effects, are aborted, and the trees that they recovered are discarded.
 /// * An error or a panic of any healthy tree's recovery fails the whole recovery, and so the
-///   startup, and aborts the recoveries of the other trees. The failures of the broken trees stay
-///   committed.
+///   startup, and aborts the recoveries of the other trees. It's only seen once the failures of the
+///   broken trees are written, so that they stay committed.
 ///
 /// # Type Parameters
 ///
@@ -136,26 +140,24 @@ pub(super) async fn recover_trees<
     let contexts = db.get_recoverable_jobs().await?;
     let job_ids: Vec<JobId> = contexts.iter().map(RecoverableJobContext::id).collect();
     let child_state_counts = db.count_children_by_state(&job_ids).await?;
-    let mut healthy_trees = Vec::new();
+    let mut tree_recoveries = JoinSet::new();
     let mut failures = Vec::new();
     for tree in LoadedTree::group(contexts, child_state_counts) {
         match tree.check() {
-            Ok(structure) => healthy_trees.push((tree, structure)),
+            Ok(structure) => {
+                tree_recoveries.spawn(recover_tree(
+                    tree,
+                    structure,
+                    shutdown_handle.clone(),
+                    inbound_queue_sender.clone(),
+                    task_instance_pool_connector.clone(),
+                    hooks.clone(),
+                ));
+            }
             Err(failure) => failures.push(failure),
         }
     }
     fail_trees(db, failures).await?;
-    let mut tree_recoveries = JoinSet::new();
-    for (tree, structure) in healthy_trees {
-        tree_recoveries.spawn(recover_tree(
-            tree,
-            structure,
-            shutdown_handle.clone(),
-            inbound_queue_sender.clone(),
-            task_instance_pool_connector.clone(),
-            hooks.clone(),
-        ));
-    }
     let mut recovered_trees = join_fail_fast(tree_recoveries).await?;
     recovered_trees.sort_unstable_by_key(|tree| tree.root_id().get());
     Ok(recovered_trees)
