@@ -113,10 +113,7 @@ impl TestEnv {
             );
         };
         assert_rejected(self.service.start_job(child_id).await, "the start");
-        assert_rejected(
-            self.service.cancel_job(child_id).await.map(|_| ()),
-            "the cancel",
-        );
+        assert_rejected(self.cancel(child_id).await.map(|_| ()), "the cancel");
         assert_rejected(
             self.service.get_job_outputs(child_id).await.map(|_| ()),
             "the outputs",
