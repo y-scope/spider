@@ -17,6 +17,9 @@ use crate::db::RecoverableJobContext;
 /// The failure of a tree that breaks a tree invariant.
 #[derive(Debug)]
 pub struct TreeFailure {
+    /// The ID of the tree's root.
+    root_id: JobId,
+
     /// The first violation that the tree's check finds.
     violation: Violation,
 
@@ -34,11 +37,12 @@ impl TreeFailure {
     ///
     /// A tuple containing:
     ///
+    /// * The ID of the tree's root.
     /// * The first violation that the tree's check finds.
     /// * The updates that fail the whole tree, one per loaded job of the tree, by ascending job ID.
     #[must_use]
-    pub(crate) fn into_parts(self) -> (Violation, Vec<JobStateUpdate>) {
-        (self.violation, self.updates)
+    pub(crate) fn into_parts(self) -> (JobId, Violation, Vec<JobStateUpdate>) {
+        (self.root_id, self.violation, self.updates)
     }
 }
 
@@ -120,6 +124,7 @@ impl LoadedTree {
     /// # Returns
     ///
     /// The ID of the tree's root.
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn root_id(&self) -> JobId {
         self.root_id
@@ -128,6 +133,7 @@ impl LoadedTree {
     /// # Returns
     ///
     /// The IDs of the tree's jobs, in ascending order.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn job_ids(&self) -> Vec<JobId> {
         self.jobs.iter().map(|job| job.context.id()).collect()
@@ -178,7 +184,11 @@ impl LoadedTree {
                 }
             })
             .collect();
-        Err(TreeFailure { violation, updates })
+        Err(TreeFailure {
+            root_id: self.root_id,
+            violation,
+            updates,
+        })
     }
 
     /// # Returns
@@ -494,7 +504,7 @@ mod tests {
                 ],
             ),
         ] {
-            assert_eq!(check(rows), None, "{description}");
+            assert_eq!(failure_updates_of_one_tree(rows), None, "{description}");
         }
     }
 
@@ -912,7 +922,7 @@ mod tests {
     ///
     /// Panics if an update's error message doesn't name the failure's violation.
     fn failure_updates(tree: &LoadedTree) -> Option<Vec<JobStateUpdate>> {
-        let (violation, updates) = tree.check().err()?.into_parts();
+        let (_, violation, updates) = tree.check().err()?.into_parts();
         let error_message = format!("tree invariant violation: {violation}");
         for update in &updates {
             assert!(
@@ -933,7 +943,7 @@ mod tests {
     /// # Panics
     ///
     /// Panics if `rows` are not the rows of exactly one tree.
-    fn check(rows: LoadedRows) -> Option<Vec<JobStateUpdate>> {
+    fn failure_updates_of_one_tree(rows: LoadedRows) -> Option<Vec<JobStateUpdate>> {
         let Ok([tree]) = <[LoadedTree; 1]>::try_from(load(rows)) else {
             panic!("the rows should be the rows of one tree");
         };
@@ -974,7 +984,11 @@ mod tests {
         cases: [(&str, LoadedRows, Vec<JobStateUpdate>); NUM_CASES],
     ) {
         for (description, rows, expected) in cases {
-            assert_eq!(check(rows), Some(expected), "{description}");
+            assert_eq!(
+                failure_updates_of_one_tree(rows),
+                Some(expected),
+                "{description}"
+            );
         }
     }
 }

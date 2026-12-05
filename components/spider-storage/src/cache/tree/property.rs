@@ -283,13 +283,12 @@ fn write_tree_failure(
     tree: &LoadedTree,
     failure: TreeFailure,
 ) {
-    let (violation, updates) = failure.into_parts();
+    let (root_id, violation, updates) = failure.into_parts();
     let updated_job_ids: Vec<JobId> = updates.iter().map(|update| update.job_id).collect();
     assert_eq!(
         updated_job_ids,
         tree.job_ids(),
-        "the failure of the tree of root {}: {rows:?}",
-        tree.root_id()
+        "the failure of the tree of root {root_id}: {rows:?}"
     );
     let error_message = format!("tree invariant violation: {violation}");
     for update in &updates {

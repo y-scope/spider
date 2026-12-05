@@ -19,7 +19,6 @@ use crate::test_hooks::HookPoint;
 /// Selects the hits a hook fires on. An unset field matches anything.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HookFilter {
-    pub root_id: Option<JobId>,
     pub job_id: Option<JobId>,
 }
 
@@ -30,19 +29,7 @@ impl HookFilter {
     #[must_use]
     pub const fn job(job_id: JobId) -> Self {
         Self {
-            root_id: None,
             job_id: Some(job_id),
-        }
-    }
-
-    /// # Returns
-    ///
-    /// A filter that matches the hits whose context sets its tree's root to `root_id`.
-    #[must_use]
-    pub const fn root(root_id: JobId) -> Self {
-        Self {
-            root_id: Some(root_id),
-            job_id: None,
         }
     }
 
@@ -50,11 +37,8 @@ impl HookFilter {
     ///
     /// Whether every field that the filter sets matches `context`.
     fn is_match(&self, context: &HookContext) -> bool {
-        self.root_id
-            .is_none_or(|root_id| context.root_id == Some(root_id))
-            && self
-                .job_id
-                .is_none_or(|job_id| context.job_ids.contains(&job_id))
+        self.job_id
+            .is_none_or(|job_id| context.job_ids.contains(&job_id))
     }
 }
 

@@ -18,7 +18,6 @@ use spider_storage::test_hooks::HookAction;
 use spider_storage::test_hooks::HookCount;
 use spider_storage::test_hooks::HookFilter;
 use spider_storage::test_hooks::HookPoint;
-use spider_storage::test_hooks::InjectedFault;
 use spider_storage::test_hooks::TestHooks;
 
 use crate::runtime_infra::JobResult;
@@ -42,38 +41,6 @@ const WITH_CLEANUP: JobShape = JobShape {
     with_cleanup: true,
     ..JobShape::ONE_TASK
 };
-
-/// The check of a loaded job tree at a start of the storage service.
-#[derive(Debug, PartialEq, Eq)]
-struct TreeCheck {
-    /// The IDs of the tree's loaded jobs, by ascending ID.
-    loaded_job_ids: Vec<JobId>,
-
-    /// The IDs of the jobs that the check failed, by ascending ID.
-    failed_job_ids: Vec<JobId>,
-}
-
-impl TreeCheck {
-    /// # Returns
-    ///
-    /// The check of a healthy tree that loaded `job_ids` and failed none of them.
-    const fn healthy(job_ids: Vec<JobId>) -> Self {
-        Self {
-            loaded_job_ids: job_ids,
-            failed_job_ids: Vec::new(),
-        }
-    }
-
-    /// # Returns
-    ///
-    /// The check of a broken tree that loaded and failed `job_ids`.
-    fn broken(job_ids: Vec<JobId>) -> Self {
-        Self {
-            failed_job_ids: job_ids.clone(),
-            loaded_job_ids: job_ids,
-        }
-    }
-}
 
 impl TestEnv {
     /// # Returns
@@ -159,26 +126,17 @@ impl TestEnv {
         );
     }
 
-    /// Stops the runtime, sets the state of each row of `forced_states`, and starts a new runtime
-    /// that observes the checks of the trees rooted at `root_ids` (see
-    /// [`StoppedEnv::start_observing_checks`]).
+    /// Stops the runtime, sets the state of each row of `forced_states`, and starts a new runtime.
     ///
     /// # Returns
     ///
-    /// A tuple containing:
-    ///
-    /// * The restarted environment.
-    /// * The check of each tree of `root_ids` that the restart loaded, by root.
-    async fn restart_forcing_states(
-        self,
-        forced_states: &[(JobId, JobState)],
-        root_ids: &[JobId],
-    ) -> (Self, HashMap<JobId, TreeCheck>) {
+    /// The restarted environment.
+    async fn restart_forcing_states(self, forced_states: &[(JobId, JobState)]) -> Self {
         let stopped_env = self.stop().await;
         for (job_id, state) in forced_states {
             stopped_env.set_row_state(*job_id, *state).await;
         }
-        stopped_env.start_observing_checks(root_ids).await
+        stopped_env.start(TestHooks::default()).await
     }
 
     /// Asserts that a start failed the tree rooted at `root_id` as a whole because of `violation`:
@@ -225,91 +183,32 @@ impl TestEnv {
     ///
     /// # Panics
     ///
-    /// Panics if the restart loads a job.
+    /// Panics if:
+    ///
+    /// * A row of the database is not terminal, and so loaded by the restart.
+    /// * A task is published after the restart.
     async fn assert_restart_loads_nothing(self, what: &str) {
-        let hooks = TestHooks::default();
-        let check_hook = hooks.arm(
-            HookPoint::TreeRecoveryBeforeCheck,
-            HookFilter::default(),
-            HookAction::Observe,
-            HookCount::Always,
-        );
-        let env = self.stop().await.start(hooks).await;
+        let env = self.restart().await;
+        let non_terminal_rows: Vec<(JobId, JobState)> =
+            sqlx::query_as::<_, (JobId, JobState)>("SELECT `id`, `state` FROM `jobs`;")
+                .fetch_all(&env.pool)
+                .await
+                .expect("the rows query should succeed")
+                .into_iter()
+                .filter(|(_, state)| !state.is_terminal())
+                .collect();
         assert_eq!(
-            check_hook.last_context().map(|context| context.job_ids),
-            None,
-            "{what}: the trees that the last restart loaded"
+            non_terminal_rows,
+            [],
+            "{what}: the rows that the restart loaded"
         );
+        env.assert_lanes_empty().await;
         env.finish().await;
     }
 }
 
 impl StoppedEnv {
-    /// Starts a runtime that observes the checks of the trees rooted at `root_ids`.
-    ///
-    /// # Returns
-    ///
-    /// A tuple containing:
-    ///
-    /// * The started environment.
-    /// * The check of each tree of `root_ids` that the start loaded, by root.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the start checks a tree more than once, or if a check of a tree doesn't end.
-    async fn start_observing_checks(
-        self,
-        root_ids: &[JobId],
-    ) -> (TestEnv, HashMap<JobId, TreeCheck>) {
-        let hooks = TestHooks::default();
-        let observe = |point: HookPoint, root_id: JobId| {
-            hooks.arm(
-                point,
-                HookFilter::root(root_id),
-                HookAction::Observe,
-                HookCount::Always,
-            )
-        };
-        let check_hooks: Vec<(JobId, ArmedHook, ArmedHook)> = root_ids
-            .iter()
-            .map(|root_id| {
-                (
-                    *root_id,
-                    observe(HookPoint::TreeRecoveryBeforeCheck, *root_id),
-                    observe(HookPoint::TreeRecoveryAfterCheck, *root_id),
-                )
-            })
-            .collect();
-        let env = self.start(hooks).await;
-        let mut checks = HashMap::new();
-        for (root_id, before_check_hook, after_check_hook) in check_hooks {
-            assert!(
-                before_check_hook.hits() <= 1,
-                "the start should check the tree of {root_id} at most once"
-            );
-            assert_eq!(
-                after_check_hook.hits(),
-                before_check_hook.hits(),
-                "the check of the tree of {root_id} should end"
-            );
-            let (Some(before_check), Some(after_check)) = (
-                before_check_hook.last_context(),
-                after_check_hook.last_context(),
-            ) else {
-                continue;
-            };
-            checks.insert(
-                root_id,
-                TreeCheck {
-                    loaded_job_ids: before_check.job_ids,
-                    failed_job_ids: after_check.job_ids,
-                },
-            );
-        }
-        (env, checks)
-    }
-
-    /// Starts a runtime with `hooks` on the database, which must fail to start.
+    /// Starts a runtime on the database, which must fail to start.
     ///
     /// # Returns
     ///
@@ -318,8 +217,8 @@ impl StoppedEnv {
     /// # Panics
     ///
     /// Panics if the start succeeds.
-    async fn start_failing(&self, hooks: TestHooks) -> StorageServerError {
-        create_runtime_with_hooks(&self.config, hooks)
+    async fn start_failing(&self) -> StorageServerError {
+        create_runtime_with_hooks(&self.config, TestHooks::default())
             .await
             .err()
             .expect("the start should fail")
@@ -414,23 +313,6 @@ impl StoppedEnv {
             .expect("the outputs update should succeed");
         previous_outputs
     }
-}
-
-/// Asserts that `error`, the error of a start, is the injected fault of a crash at `point`.
-///
-/// # Panics
-///
-/// Panics if the assertion fails.
-fn assert_crashed_at(error: &StorageServerError, point: HookPoint) {
-    let expected_message = format!("{:?}", InjectedFault::Crash(point));
-    assert!(
-        matches!(
-            error,
-            StorageServerError::Cache(CacheError::Internal(InternalError::InjectedFault(message)))
-                if *message == expected_message
-        ),
-        "the start should crash at {point:?}, got {error:?}"
-    );
 }
 
 #[tokio::test]
@@ -872,16 +754,9 @@ async fn startup_fails_a_tree_with_an_orphan() -> anyhow::Result<()> {
         .await;
     let [orphan_id] = env.register_child_array(parent_id, &[WITH_CLEANUP]).await;
 
-    let (env, checks) = env
-        .restart_forcing_states(&[(parent_id, JobState::Succeeded)], &[root_id])
+    let env = env
+        .restart_forcing_states(&[(parent_id, JobState::Succeeded)])
         .await;
-    assert_eq!(
-        checks,
-        HashMap::from([(
-            root_id,
-            TreeCheck::broken(vec![root_id, sibling_id, orphan_id])
-        )])
-    );
     env.assert_tree_failed(
         root_id,
         &[
@@ -911,13 +786,9 @@ async fn startup_fails_a_tree_with_a_stuck_parent() -> anyhow::Result<()> {
         .register_child_array(parent_id, &[JobShape::ONE_TASK])
         .await;
 
-    let (env, checks) = env
-        .restart_forcing_states(&[(leaf_id, JobState::Succeeded)], &[root_id])
+    let env = env
+        .restart_forcing_states(&[(leaf_id, JobState::Succeeded)])
         .await;
-    assert_eq!(
-        checks,
-        HashMap::from([(root_id, TreeCheck::broken(vec![root_id, parent_id]))])
-    );
     env.assert_tree_failed(
         root_id,
         &[
@@ -944,14 +815,9 @@ async fn startup_fails_a_tree_whose_blocked_parent_has_a_failed_child() -> anyho
             .register_child_array(root_id, &[JobShape::ONE_TASK, WITH_CLEANUP])
             .await;
 
-        let (env, checks) = env
-            .restart_forcing_states(&[(failed_id, forced_child_state)], &[root_id])
+        let env = env
+            .restart_forcing_states(&[(failed_id, forced_child_state)])
             .await;
-        assert_eq!(
-            checks,
-            HashMap::from([(root_id, TreeCheck::broken(vec![root_id, running_id]))]),
-            "{what}"
-        );
         env.assert_tree_failed(
             root_id,
             &[
@@ -980,16 +846,9 @@ async fn startup_fails_a_tree_with_a_cleanup_ready_child_of_a_blocked_parent() -
         .register_child_array(root_id, &[WITH_CLEANUP, JobShape::ONE_TASK])
         .await;
 
-    let (env, checks) = env
-        .restart_forcing_states(&[(cleanup_ready_id, JobState::CleanupReady)], &[root_id])
+    let env = env
+        .restart_forcing_states(&[(cleanup_ready_id, JobState::CleanupReady)])
         .await;
-    assert_eq!(
-        checks,
-        HashMap::from([(
-            root_id,
-            TreeCheck::broken(vec![root_id, cleanup_ready_id, running_id])
-        )])
-    );
     env.assert_tree_failed(
         root_id,
         &[
@@ -1025,7 +884,7 @@ async fn startup_fails_a_tree_with_a_commit_ready_job_whose_child_has_not_succee
 
         let mut forced_states = vec![(parent_id, JobState::CommitReady)];
         forced_states.extend(forced_child_state.map(|state| (child_id, state)));
-        let (env, checks) = env.restart_forcing_states(&forced_states, &[root_id]).await;
+        let env = env.restart_forcing_states(&forced_states).await;
         let mut loaded_states = vec![
             (root_id, JobState::BlockingOnChildren),
             (parent_id, JobState::CommitReady),
@@ -1033,12 +892,6 @@ async fn startup_fails_a_tree_with_a_commit_ready_job_whose_child_has_not_succee
         if forced_child_state.is_none() {
             loaded_states.push((child_id, JobState::Running));
         }
-        let loaded_job_ids: Vec<JobId> = loaded_states.iter().map(|(job_id, _)| *job_id).collect();
-        assert_eq!(
-            checks,
-            HashMap::from([(root_id, TreeCheck::broken(loaded_job_ids))]),
-            "{what}"
-        );
         env.assert_tree_failed(
             root_id,
             &loaded_states,
@@ -1068,14 +921,7 @@ async fn startup_fails_a_tree_with_a_bad_parent_link() -> anyhow::Result<()> {
         .set_row_links(moved_id, new_parent_id, root_id)
         .await;
 
-    let (env, checks) = stopped_env.start_observing_checks(&[root_id]).await;
-    assert_eq!(
-        checks,
-        HashMap::from([(
-            root_id,
-            TreeCheck::broken(vec![root_id, moved_id, new_parent_id, grandchild_id])
-        )])
-    );
+    let env = stopped_env.start(TestHooks::default()).await;
     env.assert_tree_failed(
         root_id,
         &[
@@ -1107,19 +953,7 @@ async fn startup_fails_both_trees_that_a_misplaced_row_splits() -> anyhow::Resul
         .set_row_links(misplaced_id, root_id, other_root_id)
         .await;
 
-    let (env, checks) = stopped_env
-        .start_observing_checks(&[root_id, other_root_id])
-        .await;
-    assert_eq!(
-        checks,
-        HashMap::from([
-            (root_id, TreeCheck::broken(vec![root_id, child_id])),
-            (
-                other_root_id,
-                TreeCheck::broken(vec![misplaced_id, other_root_id])
-            ),
-        ])
-    );
+    let env = stopped_env.start(TestHooks::default()).await;
     let violation =
         format!("I1: the root of the job {misplaced_id} disagrees with its parent chain");
     env.assert_tree_failed(
@@ -1158,14 +992,9 @@ async fn startup_fails_a_tree_whose_ready_or_running_root_has_child_rows() -> an
             .register_child_array(root_id, &[JobShape::ONE_TASK])
             .await;
 
-        let (env, checks) = env
-            .restart_forcing_states(&[(root_id, forced_root_state)], &[root_id])
+        let env = env
+            .restart_forcing_states(&[(root_id, forced_root_state)])
             .await;
-        assert_eq!(
-            checks,
-            HashMap::from([(root_id, TreeCheck::broken(vec![root_id, child_id]))]),
-            "{what}"
-        );
         env.assert_tree_failed(
             root_id,
             &[(root_id, forced_root_state), (child_id, JobState::Running)],
@@ -1188,16 +1017,9 @@ async fn startup_fails_a_tree_with_a_ready_child() -> anyhow::Result<()> {
         .register_child_array(root_id, &[JobShape::ONE_TASK; 2])
         .await;
 
-    let (env, checks) = env
-        .restart_forcing_states(&[(ready_id, JobState::Ready)], &[root_id])
+    let env = env
+        .restart_forcing_states(&[(ready_id, JobState::Ready)])
         .await;
-    assert_eq!(
-        checks,
-        HashMap::from([(
-            root_id,
-            TreeCheck::broken(vec![root_id, ready_id, running_id])
-        )])
-    );
     env.assert_tree_failed(
         root_id,
         &[
@@ -1224,13 +1046,9 @@ async fn startup_fails_a_tree_with_an_active_job_under_a_cleanup_ready_root() ->
         .register_child_array(root_id, &[JobShape::ONE_TASK])
         .await;
 
-    let (env, checks) = env
-        .restart_forcing_states(&[(root_id, JobState::CleanupReady)], &[root_id])
+    let env = env
+        .restart_forcing_states(&[(root_id, JobState::CleanupReady)])
         .await;
-    assert_eq!(
-        checks,
-        HashMap::from([(root_id, TreeCheck::broken(vec![root_id, child_id]))])
-    );
     env.assert_tree_failed(
         root_id,
         &[
@@ -1260,22 +1078,9 @@ async fn a_healthy_tree_keeps_running_next_to_a_broken_one() -> anyhow::Result<(
         .register_child_array(healthy_root_id, &[JobShape::ONE_TASK; 2])
         .await;
 
-    let (env, checks) = env
-        .restart_forcing_states(
-            &[(succeeded_id, JobState::Succeeded)],
-            &[broken_root_id, healthy_root_id],
-        )
+    let env = env
+        .restart_forcing_states(&[(succeeded_id, JobState::Succeeded)])
         .await;
-    assert_eq!(
-        checks,
-        HashMap::from([
-            (broken_root_id, TreeCheck::broken(vec![broken_root_id])),
-            (
-                healthy_root_id,
-                TreeCheck::healthy(vec![healthy_root_id, child_ids[0], child_ids[1]])
-            ),
-        ])
-    );
     env.assert_tree_failed(
         broken_root_id,
         &[(broken_root_id, JobState::BlockingOnChildren)],
@@ -1322,146 +1127,6 @@ async fn a_healthy_tree_keeps_running_next_to_a_broken_one() -> anyhow::Result<(
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
-async fn a_crash_during_the_check_of_a_tree_leaves_it_failed_once() -> anyhow::Result<()> {
-    for (point, is_failure_written_before_the_crash) in [
-        (HookPoint::TreeRecoveryBeforeCheck, false),
-        (HookPoint::TreeRecoveryAfterCheck, true),
-    ] {
-        let what = format!("a crash at {point:?}");
-        let env = TestEnv::start().await;
-        let root_id = env.start_root(&JobShape::ONE_TASK).await;
-        let child_ids = env
-            .register_child_array(root_id, &[JobShape::ONE_TASK; 2])
-            .await;
-        let stopped_env = env.stop().await;
-        for child_id in child_ids {
-            stopped_env
-                .set_row_state(child_id, JobState::Succeeded)
-                .await;
-        }
-        let crashing_hooks = TestHooks::default();
-        let crash = crashing_hooks.arm(
-            point,
-            HookFilter::root(root_id),
-            HookAction::Crash,
-            HookCount::Once,
-        );
-        let error = stopped_env.start_failing(crashing_hooks).await;
-        assert_crashed_at(&error, point);
-        assert_eq!(crash.hits(), 1, "{what}");
-        let (expected_root_state, expected_checks) = if is_failure_written_before_the_crash {
-            (JobState::Failed, HashMap::new())
-        } else {
-            (
-                JobState::BlockingOnChildren,
-                HashMap::from([(root_id, TreeCheck::broken(vec![root_id]))]),
-            )
-        };
-        assert_eq!(
-            stopped_env.row_state(root_id).await,
-            expected_root_state,
-            "{what}: after the crash"
-        );
-
-        let (env, checks) = stopped_env.start_observing_checks(&[root_id]).await;
-        assert_eq!(checks, expected_checks, "{what}: the next start");
-        env.assert_tree_failed(
-            root_id,
-            &[(root_id, JobState::BlockingOnChildren)],
-            &format!("I2: the job {root_id} blocks on its children without an active child"),
-            &what,
-        )
-        .await;
-        env.assert_restart_loads_nothing(&what).await;
-    }
-    Ok(())
-}
-
-#[tokio::test]
-#[ignore = "requires MariaDB"]
-async fn a_crash_in_the_recovery_of_one_tree_keeps_the_failure_written_for_another()
--> anyhow::Result<()> {
-    let env = TestEnv::start().await;
-    let broken_root_id = env.start_root(&JobShape::ONE_TASK).await;
-    let [succeeded_id] = env
-        .register_child_array(broken_root_id, &[JobShape::ONE_TASK])
-        .await;
-    let healthy_root_id = env.start_root(&JobShape::ONE_TASK).await;
-    let [running_id] = env
-        .register_child_array(healthy_root_id, &[JobShape::ONE_TASK])
-        .await;
-    let stopped_env = env.stop().await;
-    stopped_env
-        .set_row_state(succeeded_id, JobState::Succeeded)
-        .await;
-
-    let crashing_hooks = TestHooks::default();
-    let broken_check_hook = crashing_hooks.arm(
-        HookPoint::TreeRecoveryAfterCheck,
-        HookFilter::root(broken_root_id),
-        HookAction::Observe,
-        HookCount::Always,
-    );
-    let pause = crashing_hooks.arm(
-        HookPoint::TreeRecoveryBeforeCheck,
-        HookFilter::root(healthy_root_id),
-        HookAction::Pause,
-        HookCount::Once,
-    );
-    let crash = crashing_hooks.arm(
-        HookPoint::TreeRecoveryAfterCheck,
-        HookFilter::root(healthy_root_id),
-        HookAction::Crash,
-        HookCount::Once,
-    );
-    let (error, ()) = tokio::join!(stopped_env.start_failing(crashing_hooks), async {
-        reached(&broken_check_hook, 1).await;
-        reached(&pause, 1).await;
-        pause.release();
-    });
-    assert_crashed_at(&error, HookPoint::TreeRecoveryAfterCheck);
-    assert_eq!(crash.hits(), 1, "the crash");
-    assert_eq!(
-        broken_check_hook
-            .last_context()
-            .map(|context| context.job_ids),
-        Some(vec![broken_root_id]),
-        "the failed jobs of the broken tree"
-    );
-
-    let (env, checks) = stopped_env
-        .start_observing_checks(&[broken_root_id, healthy_root_id])
-        .await;
-    assert_eq!(
-        checks,
-        HashMap::from([(
-            healthy_root_id,
-            TreeCheck::healthy(vec![healthy_root_id, running_id])
-        )]),
-        "the next start"
-    );
-    env.assert_tree_failed(
-        broken_root_id,
-        &[(broken_root_id, JobState::BlockingOnChildren)],
-        &format!("I2: the job {broken_root_id} blocks on its children without an active child"),
-        "the broken tree",
-    )
-    .await;
-    env.drain_lane(Lane::Task, &[(running_id, TaskId::Index(0))])
-        .await;
-    assert_eq!(
-        env.run_task(running_id, 0, &value(0x90, 0)).await,
-        JobState::Succeeded
-    );
-    env.assert_job_state(healthy_root_id, JobState::Succeeded)
-        .await;
-    env.assert_lanes_empty().await;
-    env.finish().await;
-    Ok(())
-}
-
-#[tokio::test]
-#[ignore = "requires MariaDB"]
 async fn a_corrupted_row_fails_every_startup_before_any_tree_is_checked() -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let broken_root_id = env.start_root(&JobShape::ONE_TASK).await;
@@ -1483,14 +1148,7 @@ async fn a_corrupted_row_fails_every_startup_before_any_tree_is_checked() -> any
     let expected_message =
         format!("job `{corrupted_root_id}` blocks on its children without outputs");
     for start in ["the first start", "the second start"] {
-        let hooks = TestHooks::default();
-        let check_hook = hooks.arm(
-            HookPoint::TreeRecoveryBeforeCheck,
-            HookFilter::default(),
-            HookAction::Observe,
-            HookCount::Always,
-        );
-        let error = stopped_env.start_failing(hooks).await;
+        let error = stopped_env.start_failing().await;
         assert!(
             matches!(
                 &error,
@@ -1499,7 +1157,6 @@ async fn a_corrupted_row_fails_every_startup_before_any_tree_is_checked() -> any
             ),
             "{start}: the start should fail on the corrupted row, got {error:?}"
         );
-        assert_eq!(check_hook.hits(), 0, "{start}: the checked trees");
         assert_eq!(
             stopped_env.row_state(broken_root_id).await,
             JobState::BlockingOnChildren,
@@ -1513,20 +1170,7 @@ async fn a_corrupted_row_fails_every_startup_before_any_tree_is_checked() -> any
             .await,
         None
     );
-    let (env, checks) = stopped_env
-        .start_observing_checks(&[broken_root_id, corrupted_root_id])
-        .await;
-    assert_eq!(
-        checks,
-        HashMap::from([
-            (broken_root_id, TreeCheck::broken(vec![broken_root_id])),
-            (
-                corrupted_root_id,
-                TreeCheck::healthy(vec![corrupted_root_id, running_id])
-            ),
-        ]),
-        "the start after the fix"
-    );
+    let env = stopped_env.start(TestHooks::default()).await;
     env.assert_tree_failed(
         broken_root_id,
         &[(broken_root_id, JobState::BlockingOnChildren)],
