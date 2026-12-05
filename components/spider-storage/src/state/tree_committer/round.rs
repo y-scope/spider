@@ -419,7 +419,7 @@ impl<
     /// Panics if any check fails.
     #[cfg(any(test, debug_assertions))]
     async fn assert_invariants(&self) {
-        if let Err(violation) = self.structure.check_invariants() {
+        if let Err(violation) = self.structure.debug_check_invariants() {
             panic!("the tree should keep its invariants after a round: {violation}");
         }
         let mut num_jobs = 0;

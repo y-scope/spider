@@ -147,6 +147,8 @@ impl LoadedTree {
     /// * A job breaks it with its child rows or its place in the tree (see [`Self::check_jobs`]).
     /// * The rebuilt structure breaks it (see [`TreeStructure::check_invariants`]).
     ///
+    /// This is the startup check of a loaded tree, run before the tree is recovered.
+    ///
     /// # Returns
     ///
     /// The rebuilt structure on success.

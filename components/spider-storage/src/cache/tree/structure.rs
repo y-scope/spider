@@ -175,8 +175,25 @@ impl TreeStructure {
         nodes.into_iter()
     }
 
+    /// Checks the tree invariants in tests and debug builds (see [`Self::check_invariants`]).
+    ///
+    /// # Errors
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`TreeStructure::check_invariants`]'s errors.
+    #[cfg(any(test, debug_assertions))]
+    pub(crate) fn debug_check_invariants(&self) -> Result<(), Violation> {
+        self.check_invariants()
+    }
+
     /// Checks the tree invariants that the structure can break, job by job in ascending ID order,
     /// then the numbers of active children.
+    ///
+    /// It sorts and visits every job of the tree, so it costs O(n log n) in the number of jobs n.
+    /// It's meant only for the startup check of loaded trees (see
+    /// [`LoadedTree::check`](super::LoadedTree::check)) and for debug assertions (see
+    /// [`Self::debug_check_invariants`]), not for the committer's or a request's path.
     ///
     /// # Errors
     ///
@@ -199,7 +216,7 @@ impl TreeStructure {
     /// * [`Violation::ActiveChildCountMismatch`] if a job that blocks on its children counts a
     ///   number of active children other than the number of its children in the tree that are not
     ///   [`JobState::CleanupReady`].
-    pub(crate) fn check_invariants(&self) -> Result<(), Violation> {
+    pub(super) fn check_invariants(&self) -> Result<(), Violation> {
         let is_root_inactive = self
             .nodes
             .get(&self.root_id)
