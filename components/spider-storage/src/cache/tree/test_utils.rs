@@ -1,7 +1,5 @@
 //! The fixtures shared by the job-tree tests.
 
-use std::collections::HashMap;
-
 use spider_core::job::JobState;
 use spider_core::task::TdlContext;
 use spider_core::task::TerminationTaskDescriptor;
@@ -14,10 +12,10 @@ use crate::cache::tree::LoadedTree;
 use crate::cache::tree::TreeEvent;
 use crate::cache::tree::TreeEventKind;
 use crate::cache::tree::recovery::RecoveredRow;
-use crate::db::ChildStateCount;
 use crate::db::JobLineage;
 use crate::db::RecoverableJobContext;
 use crate::job_submission::create_validated_submission;
+use crate::state::test_utils::MockDbConnector;
 use crate::state::test_utils::create_test_task_graph_input;
 use crate::state::test_utils::create_test_task_graph_with_termination_tasks;
 
@@ -89,25 +87,37 @@ pub(super) const fn lineage(parent_id: u64, root_id: u64) -> JobLineage {
 
 /// # Returns
 ///
-/// The trees of the loaded jobs of `rows`, each row with the states of its child rows (see
-/// [`LoadedTree::group`]).
+/// The trees of the loaded jobs of `rows`, each row with the states of its child rows, as
+/// [`LoadedTree::load_from_db`] loads them from a database that holds the rows and a child row of a
+/// fresh ID for each state.
+///
+/// # Panics
+///
+/// Panics if the runtime that loads the trees can't be built, or if the trees can't be loaded.
 pub(super) fn load(rows: Vec<(RecoveredRow, Vec<JobState>)>) -> Vec<LoadedTree> {
-    let mut child_state_counts: HashMap<JobId, Vec<ChildStateCount>> = HashMap::new();
-    let mut contexts = Vec::with_capacity(rows.len());
+    let db = MockDbConnector::default();
+    let mut next_child_id = rows
+        .iter()
+        .map(|(row, _)| row.id.get())
+        .max()
+        .unwrap_or_default();
     for (row, child_states) in rows {
         for state in child_states {
-            let counts = child_state_counts.entry(row.id).or_default();
-            match counts.iter_mut().find(|count| count.state == state) {
-                Some(count) => count.num_children += 1,
-                None => counts.push(ChildStateCount {
-                    state,
-                    num_children: 1,
-                }),
-            }
+            next_child_id += 1;
+            let child_id = JobId::from(next_child_id);
+            db.parents.insert(child_id, row.id);
+            db.states.insert(child_id, state);
         }
-        contexts.push(row.context());
+        db.recoverable_jobs
+            .lock()
+            .expect("the recoverable jobs' mutex should not be poisoned")
+            .push(row.context());
     }
-    LoadedTree::group(contexts, child_state_counts)
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the runtime should be built")
+        .block_on(LoadedTree::load_from_db(&db))
+        .expect("the trees should be loaded")
 }
 
 impl RecoveredRow {

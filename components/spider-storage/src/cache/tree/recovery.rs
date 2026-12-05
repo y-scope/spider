@@ -10,6 +10,8 @@ use spider_core::types::id::JobId;
 use crate::cache::tree::TreeStructure;
 use crate::cache::tree::Violation;
 use crate::db::ChildStateCount;
+use crate::db::DbError;
+use crate::db::InternalJobOrchestration;
 use crate::db::JobLineage;
 use crate::db::JobStateUpdate;
 use crate::db::RecoverableJobContext;
@@ -57,68 +59,33 @@ pub struct LoadedTree {
 }
 
 impl LoadedTree {
-    /// Groups `contexts` by the root of each job's tree (see [`RecoverableJobContext::root_id`]),
-    /// each job with its child rows, which `child_state_counts` counts by state. A tree's root job
-    /// is absent if the root is terminal.
+    /// Loads every recoverable job from `db`, counts the child rows of exactly those jobs by state,
+    /// and groups the jobs into trees by their roots, each job with its child rows.
     ///
-    /// A job is misplaced if its parent's job or its root's job is loaded in another tree. Both
-    /// trees then record the misplaced job, since it splits a tree between them.
+    /// This is the only way to build loaded trees, so that the child row counts always belong to
+    /// the loaded jobs.
+    ///
+    /// # Type Parameters
+    ///
+    /// * `DbConnectorType` - The database connector type.
     ///
     /// # Returns
     ///
-    /// The trees, by ascending root ID, each with its jobs by ascending ID.
-    #[must_use]
-    pub(crate) fn group(
-        mut contexts: Vec<RecoverableJobContext>,
-        mut child_state_counts: HashMap<JobId, Vec<ChildStateCount>>,
-    ) -> Vec<Self> {
-        contexts.sort_unstable_by_key(|context| context.id().get());
-        let root_ids: HashMap<JobId, JobId> = contexts
-            .iter()
-            .map(|context| (context.id(), context.root_id()))
-            .collect();
-        let mut misplaced_job_ids: HashMap<JobId, JobId> = HashMap::new();
-        for context in &contexts {
-            let (job_id, root_id) = (context.id(), context.root_id());
-            for other_root_id in context
-                .lineage()
-                .into_iter()
-                .flat_map(|lineage| [lineage.parent_id, lineage.root_id])
-                .filter_map(|linked_id| root_ids.get(&linked_id).copied())
-                .filter(|other_root_id| *other_root_id != root_id)
-            {
-                misplaced_job_ids.entry(root_id).or_insert(job_id);
-                misplaced_job_ids.entry(other_root_id).or_insert(job_id);
-            }
-        }
-        let mut jobs_by_root: BTreeMap<u64, Vec<LoadedJob>> = BTreeMap::new();
-        for context in contexts {
-            let child_rows = child_state_counts
-                .remove(&context.id())
-                .into_iter()
-                .flatten()
-                .filter(|count| count.num_children > 0)
-                .map(|count| count.state)
-                .collect();
-            jobs_by_root
-                .entry(context.root_id().get())
-                .or_default()
-                .push(LoadedJob {
-                    context,
-                    child_rows,
-                });
-        }
-        jobs_by_root
-            .into_iter()
-            .map(|(root_id, jobs)| {
-                let root_id = JobId::from(root_id);
-                Self {
-                    root_id,
-                    jobs,
-                    misplaced_job_id: misplaced_job_ids.get(&root_id).copied(),
-                }
-            })
-            .collect()
+    /// The trees, by ascending root ID, each with its jobs by ascending ID, on success.
+    ///
+    /// # Errors
+    ///
+    /// ## Forwarded from calls
+    ///
+    /// * [`InternalJobOrchestration::get_recoverable_jobs`]'s errors.
+    /// * [`InternalJobOrchestration::count_children_by_state`]'s errors.
+    pub(crate) async fn load_from_db<DbConnectorType: InternalJobOrchestration>(
+        db: &DbConnectorType,
+    ) -> Result<Vec<Self>, DbError> {
+        let contexts = db.get_recoverable_jobs().await?;
+        let job_ids: Vec<JobId> = contexts.iter().map(RecoverableJobContext::id).collect();
+        let child_state_counts = db.count_children_by_state(&job_ids).await?;
+        Ok(Self::group(contexts, child_state_counts))
     }
 
     /// # Returns
@@ -264,6 +231,70 @@ impl LoadedTree {
             return Err(Violation::RootDisagreesWithParentChain(job_id));
         }
         Ok(())
+    }
+
+    /// Groups `contexts` by the root of each job's tree (see [`RecoverableJobContext::root_id`]),
+    /// each job with its child rows, which `child_state_counts` counts by state. A tree's root job
+    /// is absent if the root is terminal.
+    ///
+    /// A job is misplaced if its parent's job or its root's job is loaded in another tree. Both
+    /// trees then record the misplaced job, since it splits a tree between them.
+    ///
+    /// # Returns
+    ///
+    /// The trees, by ascending root ID, each with its jobs by ascending ID.
+    #[must_use]
+    fn group(
+        mut contexts: Vec<RecoverableJobContext>,
+        mut child_state_counts: HashMap<JobId, Vec<ChildStateCount>>,
+    ) -> Vec<Self> {
+        contexts.sort_unstable_by_key(|context| context.id().get());
+        let root_ids: HashMap<JobId, JobId> = contexts
+            .iter()
+            .map(|context| (context.id(), context.root_id()))
+            .collect();
+        let mut misplaced_job_ids: HashMap<JobId, JobId> = HashMap::new();
+        for context in &contexts {
+            let (job_id, root_id) = (context.id(), context.root_id());
+            for other_root_id in context
+                .lineage()
+                .into_iter()
+                .flat_map(|lineage| [lineage.parent_id, lineage.root_id])
+                .filter_map(|linked_id| root_ids.get(&linked_id).copied())
+                .filter(|other_root_id| *other_root_id != root_id)
+            {
+                misplaced_job_ids.entry(root_id).or_insert(job_id);
+                misplaced_job_ids.entry(other_root_id).or_insert(job_id);
+            }
+        }
+        let mut jobs_by_root: BTreeMap<u64, Vec<LoadedJob>> = BTreeMap::new();
+        for context in contexts {
+            let child_rows = child_state_counts
+                .remove(&context.id())
+                .into_iter()
+                .flatten()
+                .filter(|count| count.num_children > 0)
+                .map(|count| count.state)
+                .collect();
+            jobs_by_root
+                .entry(context.root_id().get())
+                .or_default()
+                .push(LoadedJob {
+                    context,
+                    child_rows,
+                });
+        }
+        jobs_by_root
+            .into_iter()
+            .map(|(root_id, jobs)| {
+                let root_id = JobId::from(root_id);
+                Self {
+                    root_id,
+                    jobs,
+                    misplaced_job_id: misplaced_job_ids.get(&root_id).copied(),
+                }
+            })
+            .collect()
     }
 }
 

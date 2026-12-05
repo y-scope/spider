@@ -15,7 +15,6 @@ use crate::cache::tree::TreeFailure;
 use crate::cache::tree::TreeStructure;
 use crate::db::DbError;
 use crate::db::InternalJobOrchestration;
-use crate::db::RecoverableJobContext;
 use crate::db::TreeTransition;
 use crate::inbound_queue::InboundQueueSender;
 use crate::state::StorageServerError;
@@ -84,15 +83,15 @@ impl<
 /// Recovers every job tree that has a recoverable job from the database, with `hooks` as the test
 /// hooks of their jobs:
 ///
-/// 1. Loads every recoverable job, and counts the child rows of each by state.
-/// 2. Groups the jobs into trees by their roots.
-/// 3. Checks every tree, and rebuilds the structure of each healthy one (see
+/// 1. Loads every recoverable job, counts the child rows of each by state, and groups the jobs into
+///    trees by their roots (see [`LoadedTree::load_from_db`]).
+/// 2. Checks every tree, and rebuilds the structure of each healthy one (see
 ///    [`LoadedTree::check`]).
-/// 4. Starts recovering each healthy tree as soon as it passes its check, each in its own task (see
+/// 3. Starts recovering each healthy tree as soon as it passes its check, each in its own task (see
 ///    [`recover_tree`]). The healthy trees recover in parallel, and may recover while the failures
 ///    of the broken trees are written.
-/// 5. Fails every broken tree as a whole, all in one fenced transaction (see [`fail_trees`]).
-/// 6. Waits for the recoveries of the healthy trees.
+/// 4. Fails every broken tree as a whole, all in one fenced transaction (see [`fail_trees`]).
+/// 5. Waits for the recoveries of the healthy trees.
 ///
 /// A broken tree doesn't fail the startup. Otherwise, the recovery is fail-fast:
 ///
@@ -120,8 +119,7 @@ impl<
 ///
 /// ## Forwarded from calls
 ///
-/// * [`InternalJobOrchestration::get_recoverable_jobs`]'s errors.
-/// * [`InternalJobOrchestration::count_children_by_state`]'s errors.
+/// * [`LoadedTree::load_from_db`]'s errors.
 /// * [`fail_trees`]'s errors.
 /// * [`join_fail_fast`]'s errors, with [`recover_tree`]'s errors as the errors of the tasks.
 pub(super) async fn recover_trees<
@@ -138,12 +136,9 @@ pub(super) async fn recover_trees<
     Vec<RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>>,
     StorageServerError,
 > {
-    let contexts = db.get_recoverable_jobs().await?;
-    let job_ids: Vec<JobId> = contexts.iter().map(RecoverableJobContext::id).collect();
-    let child_state_counts = db.count_children_by_state(&job_ids).await?;
     let mut tree_recoveries = JoinSet::new();
     let mut failures = Vec::new();
-    for tree in LoadedTree::group(contexts, child_state_counts) {
+    for tree in LoadedTree::load_from_db(db).await? {
         match tree.check() {
             Ok(structure) => {
                 tree_recoveries.spawn(recover_tree(
