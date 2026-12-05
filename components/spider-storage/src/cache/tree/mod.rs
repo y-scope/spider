@@ -1,4 +1,4 @@
-//! Job trees: the tree control block and the planner.
+//! Job trees: the tree control block, the planner, and the rebuild of trees at startup.
 //!
 //! A job tree is a root job and its descendants. Every job of a tree submits its job-level events
 //! through the tree's control block to the tree's committer, the single owner of the tree's event
@@ -9,6 +9,7 @@
 mod control_block;
 mod event;
 mod planner;
+mod recovery;
 mod structure;
 #[cfg(test)]
 mod test_utils;
@@ -26,6 +27,7 @@ pub use event::TreeEventReply;
 pub use planner::Plan;
 pub use planner::Publication;
 pub use planner::RoundOutcome;
+pub(crate) use recovery::LoadedTree;
 pub use structure::TreeNode;
 pub use structure::TreeStructure;
 #[cfg(any(test, debug_assertions))]

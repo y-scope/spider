@@ -460,6 +460,29 @@ impl TestEnv {
 
     /// # Returns
     ///
+    /// A future that reports the success of the instance `task_instance_id` of `job_id`'s cleanup
+    /// task. The future:
+    ///
+    /// * Resolves to [`ServiceState::succeed_cleanup_task_instance`]'s return values.
+    /// * Panics if the report isn't answered within [`RPC_TIMEOUT`].
+    pub fn cleanup_success(
+        &self,
+        job_id: JobId,
+        task_instance_id: TaskInstanceId,
+    ) -> impl Future<Output = JobResult> + Send + use<> {
+        let service = self.service.clone();
+        async move {
+            bounded_rpc(service.succeed_cleanup_task_instance(
+                service.session_id(),
+                job_id,
+                task_instance_id,
+            ))
+            .await
+        }
+    }
+
+    /// # Returns
+    ///
     /// A future that reports the failure of the task instance `task_instance_id` of `task_id` of
     /// `job_id` with `message`. The future:
     ///
@@ -912,25 +935,14 @@ impl TestEnv {
     ///
     /// Panics if the query fails.
     pub async fn child_rows(&self, parent_id: JobId) -> Vec<ChildRow> {
-        sqlx::query_as::<_, (JobId, Option<JobId>, Option<JobId>, JobState, Vec<u8>)>(
-            "SELECT `id`, `parent_id`, `root_id`, `state`, `compressed_serialized_task_graph` \
-             FROM `jobs` WHERE `parent_id` = ? ORDER BY `id`;",
+        sqlx::query_as::<_, ChildRow>(
+            "SELECT `id`, `parent_id`, `root_id`, `depth`, `state`, \
+             `compressed_serialized_task_graph` FROM `jobs` WHERE `parent_id` = ? ORDER BY `id`;",
         )
         .bind(parent_id)
         .fetch_all(&self.pool)
         .await
         .expect("the child row query should succeed")
-        .into_iter()
-        .map(
-            |(id, parent_id, root_id, state, compressed_serialized_task_graph)| ChildRow {
-                id,
-                parent_id,
-                root_id,
-                state,
-                compressed_serialized_task_graph,
-            },
-        )
-        .collect()
     }
 
     /// # Returns
@@ -1086,29 +1098,6 @@ impl TestEnv {
 
     /// # Returns
     ///
-    /// A future that reports the success of the instance `task_instance_id` of `job_id`'s cleanup
-    /// task. The future:
-    ///
-    /// * Resolves to [`ServiceState::succeed_cleanup_task_instance`]'s return values.
-    /// * Panics if the report isn't answered within [`RPC_TIMEOUT`].
-    fn cleanup_success(
-        &self,
-        job_id: JobId,
-        task_instance_id: TaskInstanceId,
-    ) -> impl Future<Output = JobResult> + Send + use<> {
-        let service = self.service.clone();
-        async move {
-            bounded_rpc(service.succeed_cleanup_task_instance(
-                service.session_id(),
-                job_id,
-                task_instance_id,
-            ))
-            .await
-        }
-    }
-
-    /// # Returns
-    ///
     /// The states of the rows of the tree rooted at `root_id` in the database, by job.
     async fn tree_rows(&self, root_id: JobId) -> HashMap<JobId, JobState> {
         tree_rows(&self.pool, root_id).await
@@ -1178,11 +1167,12 @@ impl TestEnv {
 }
 
 /// A row of the `jobs` table that has a parent.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct ChildRow {
     pub id: JobId,
     pub parent_id: Option<JobId>,
     pub root_id: Option<JobId>,
+    pub depth: u32,
     pub state: JobState,
     pub compressed_serialized_task_graph: Vec<u8>,
 }

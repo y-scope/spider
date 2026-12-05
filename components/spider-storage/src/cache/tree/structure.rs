@@ -11,6 +11,7 @@ use crate::cache::tree::Plan;
 use crate::cache::tree::TreeEvent;
 use crate::cache::tree::planner::Admission;
 use crate::cache::tree::planner::RoundPlanner;
+use crate::cache::tree::recovery::RecoveredRow;
 
 /// The structure of a tree: its root's ID, and its non-terminal jobs and their states.
 #[derive(Debug)]
@@ -222,10 +223,55 @@ impl TreeStructure {
         nodes.sort_unstable_by_key(|(job_id, _)| job_id.get());
         nodes.into_iter()
     }
+
+    /// Factory function.
+    ///
+    /// Rebuilds the structure of the tree rooted at `root_id` from `rows`, the rows of its jobs:
+    ///
+    /// * Each row becomes a node, with the row's state, parent, and commit and cleanup flags.
+    /// * Each node counts its children among the rows that are not [`JobState::CleanupReady`] as
+    ///   its active children.
+    ///
+    /// # Returns
+    ///
+    /// The rebuilt structure.
+    #[must_use]
+    pub(super) fn from_rows(
+        root_id: JobId,
+        rows: impl Iterator<Item = RecoveredRow> + Clone,
+    ) -> Self {
+        let mut nodes: HashMap<JobId, TreeNode> = rows
+            .clone()
+            .map(|row| {
+                (
+                    row.id,
+                    TreeNode {
+                        state: row.state,
+                        parent: row.lineage.map(|lineage| lineage.parent_id),
+                        has_commit: row.has_commit,
+                        has_cleanup: row.has_cleanup,
+                        num_active_children: 0,
+                    },
+                )
+            })
+            .collect();
+        for row in rows {
+            if row.state == JobState::CleanupReady {
+                continue;
+            }
+            if let Some(parent) = row
+                .lineage
+                .and_then(|lineage| nodes.get_mut(&lineage.parent_id))
+            {
+                parent.num_active_children += 1;
+            }
+        }
+        Self { root_id, nodes }
+    }
 }
 
 /// A non-terminal job of a tree, as the planner sees it.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct TreeNode {
     pub state: JobState,
     pub parent: Option<JobId>,
@@ -332,11 +378,14 @@ mod tests {
     use crate::cache::tree::TreeNode;
     use crate::cache::tree::TreeStructure;
     use crate::cache::tree::Violation;
+    use crate::cache::tree::recovery::RecoveredRow;
     use crate::cache::tree::test_utils::REGISTRATION_OUTPUT;
     use crate::cache::tree::test_utils::ROOT_ID;
+    use crate::cache::tree::test_utils::ROOT_ROW;
     use crate::cache::tree::test_utils::failure;
     use crate::cache::tree::test_utils::registration;
     use crate::cache::tree::test_utils::root_event;
+    use crate::cache::tree::test_utils::row;
     use crate::db::JobStateUpdate;
     use crate::limits::MAX_CHILDREN_PER_JOB;
     use crate::limits::MAX_ERROR_MESSAGE_CHARS;
@@ -476,6 +525,69 @@ mod tests {
             panic!("a round of one event should plan the event");
         };
         (plan, outcome)
+    }
+
+    #[test]
+    fn from_rows_rebuilds_the_nodes_and_counts_only_active_children() {
+        let structure = TreeStructure::from_rows(
+            ROOT_ROW.id,
+            [
+                RecoveredRow {
+                    has_commit: true,
+                    ..ROOT_ROW
+                },
+                RecoveredRow {
+                    has_cleanup: true,
+                    ..row(2, 1, JobState::BlockingOnChildren)
+                },
+                row(3, 2, JobState::Running),
+                RecoveredRow {
+                    has_commit: true,
+                    ..row(4, 2, JobState::CommitReady)
+                },
+                row(5, 1, JobState::CleanupReady),
+                row(7, 6, JobState::CleanupReady),
+            ]
+            .into_iter(),
+        );
+        let node = |state, parent: Option<u64>, num_active_children| TreeNode {
+            state,
+            parent: parent.map(JobId::from),
+            has_commit: false,
+            has_cleanup: false,
+            num_active_children,
+        };
+        let nodes: Vec<(JobId, &TreeNode)> = structure.nodes().collect();
+        assert_eq!(
+            nodes,
+            [
+                (
+                    JobId::from(1),
+                    &TreeNode {
+                        has_commit: true,
+                        ..node(JobState::BlockingOnChildren, None, 1)
+                    }
+                ),
+                (
+                    JobId::from(2),
+                    &TreeNode {
+                        has_cleanup: true,
+                        ..node(JobState::BlockingOnChildren, Some(1), 2)
+                    }
+                ),
+                (JobId::from(3), &node(JobState::Running, Some(2), 0)),
+                (
+                    JobId::from(4),
+                    &TreeNode {
+                        has_commit: true,
+                        ..node(JobState::CommitReady, Some(2), 0)
+                    }
+                ),
+                (JobId::from(5), &node(JobState::CleanupReady, Some(1), 0)),
+                (JobId::from(7), &node(JobState::CleanupReady, Some(6), 0)),
+            ]
+        );
+        assert_eq!(structure.root_id(), ROOT_ROW.id);
     }
 
     #[test]
