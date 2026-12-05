@@ -1,19 +1,23 @@
 //! The fixtures shared by the job-tree tests.
 
 use spider_core::job::JobState;
+use spider_core::task::TdlContext;
+use spider_core::task::TerminationTaskDescriptor;
 use spider_core::types::id::JobId;
 use spider_core::types::id::ResourceGroupId;
 
 use crate::cache::task::PreparedChild;
 use crate::cache::tree::Lane;
+use crate::cache::tree::LoadedTree;
 use crate::cache::tree::TreeEvent;
 use crate::cache::tree::TreeEventKind;
 use crate::cache::tree::recovery::RecoveredRow;
 use crate::db::JobLineage;
 use crate::db::RecoverableJobContext;
 use crate::job_submission::create_validated_submission;
-use crate::state::test_utils::create_test_task_graph;
+use crate::state::test_utils::MockDbConnector;
 use crate::state::test_utils::create_test_task_graph_input;
+use crate::state::test_utils::create_test_task_graph_with_termination_tasks;
 
 pub(super) const ROOT_ID: JobId = JobId::from(1);
 
@@ -83,25 +87,72 @@ pub(super) const fn lineage(parent_id: u64, root_id: u64) -> JobLineage {
 
 /// # Returns
 ///
-/// The context of the loaded job `id` in `state` at depth 0, under the parent of `lineage` if it is
-/// a child, with empty outputs and a submission without a commit task or a cleanup task.
+/// The trees of the loaded jobs of `rows`, each row with the states of its child rows, as
+/// [`LoadedTree::load_from_db`] loads them from a database that holds the rows and a child row of a
+/// fresh ID for each state.
 ///
 /// # Panics
 ///
-/// Panics if the context can't be created, e.g., if `state` is commit-ready or cleanup-ready.
-pub(super) fn context(
-    id: u64,
-    lineage: Option<JobLineage>,
-    state: JobState,
-) -> RecoverableJobContext {
-    RecoverableJobContext::create(
-        JobId::from(id),
-        ResourceGroupId::random(),
-        state,
-        create_validated_submission(create_test_task_graph(), create_test_task_graph_input()),
-        Some(Vec::new()),
-        lineage,
-        0,
-    )
-    .expect("the job's context should be valid")
+/// Panics if the runtime that loads the trees can't be built, or if the trees can't be loaded.
+pub(super) fn load(rows: Vec<(RecoveredRow, Vec<JobState>)>) -> Vec<LoadedTree> {
+    let db = MockDbConnector::default();
+    let mut next_child_id = rows
+        .iter()
+        .map(|(row, _)| row.id.get())
+        .max()
+        .unwrap_or_default();
+    for (row, child_states) in rows {
+        for state in child_states {
+            next_child_id += 1;
+            let child_id = JobId::from(next_child_id);
+            db.parents.insert(child_id, row.id);
+            db.states.insert(child_id, state);
+        }
+        db.recoverable_jobs
+            .lock()
+            .expect("the recoverable jobs' mutex should not be poisoned")
+            .push(row.context());
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("the runtime should be built")
+        .block_on(LoadedTree::load_from_db(&db))
+        .expect("the trees should be loaded")
+}
+
+impl RecoveredRow {
+    /// # Returns
+    ///
+    /// The context of the loaded job of the row at depth 0, with empty outputs and a submission
+    /// with a commit task if the row has one and a cleanup task if the row has one.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the context can't be created, e.g., if the row is commit-ready without a commit
+    /// task.
+    fn context(&self) -> RecoverableJobContext {
+        let termination_task = |task_func: &str| TerminationTaskDescriptor {
+            tdl_context: TdlContext {
+                package: "test_pkg".to_owned(),
+                task_func: task_func.to_owned(),
+            },
+            execution_policy: None,
+        };
+        RecoverableJobContext::create(
+            self.id,
+            ResourceGroupId::random(),
+            self.state,
+            create_validated_submission(
+                create_test_task_graph_with_termination_tasks(
+                    self.has_commit.then(|| termination_task("commit")),
+                    self.has_cleanup.then(|| termination_task("cleanup")),
+                ),
+                create_test_task_graph_input(),
+            ),
+            Some(Vec::new()),
+            self.lineage,
+            0,
+        )
+        .expect("the job's context should be valid")
+    }
 }
