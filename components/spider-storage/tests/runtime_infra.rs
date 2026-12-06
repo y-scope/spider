@@ -164,11 +164,20 @@ impl TestEnv {
     /// # Returns
     ///
     /// The restarted environment.
+    pub async fn restart(self) -> Self {
+        self.stop().await.start(TestHooks::default()).await
+    }
+
+    /// Releases the hooks and stops the runtime.
+    ///
+    /// # Returns
+    ///
+    /// The environment without a runtime, on the same database.
     ///
     /// # Panics
     ///
-    /// Panics if the runtime fails to stop cleanly, or forwards [`Self::start_runtime`]'s panics.
-    pub async fn restart(self) -> Self {
+    /// Panics if the runtime fails to stop cleanly.
+    pub async fn stop(self) -> StoppedEnv {
         let Self {
             isolated_test_db,
             config,
@@ -185,15 +194,9 @@ impl TestEnv {
             .stop()
             .await
             .expect("the runtime should stop cleanly");
-        let hooks = TestHooks::default();
-        let runtime = Self::start_runtime(&config, hooks.clone()).await;
-        let service = runtime.get_service_state();
-        Self {
+        StoppedEnv {
             isolated_test_db,
             config,
-            runtime,
-            service,
-            hooks,
             pool,
             resource_group_id,
             execution_manager_id,
@@ -1163,6 +1166,38 @@ impl TestEnv {
             .await
             .expect("the ready-task resend should succeed");
         runtime
+    }
+}
+
+/// A [`TestEnv`] whose runtime is stopped, so that a test can change rows that no runtime caches.
+pub struct StoppedEnv {
+    pub isolated_test_db: IsolatedTestDb,
+    pub config: RuntimeConfig,
+    pub pool: MySqlPool,
+    pub resource_group_id: ResourceGroupId,
+    pub execution_manager_id: ExecutionManagerId,
+}
+
+impl StoppedEnv {
+    /// Starts a runtime with `hooks` on the database, then resends the ready tasks, as a start of
+    /// the storage binary does.
+    ///
+    /// # Returns
+    ///
+    /// The started environment.
+    pub async fn start(self, hooks: TestHooks) -> TestEnv {
+        let runtime = TestEnv::start_runtime(&self.config, hooks.clone()).await;
+        let service = runtime.get_service_state();
+        TestEnv {
+            isolated_test_db: self.isolated_test_db,
+            config: self.config,
+            runtime,
+            service,
+            hooks,
+            pool: self.pool,
+            resource_group_id: self.resource_group_id,
+            execution_manager_id: self.execution_manager_id,
+        }
     }
 }
 

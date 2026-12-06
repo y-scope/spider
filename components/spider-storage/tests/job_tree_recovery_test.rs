@@ -9,17 +9,21 @@ use spider_storage::cache::error::CacheError;
 use spider_storage::cache::error::InternalError;
 use spider_storage::cache::error::ReportRejection;
 use spider_storage::cache::error::StaleStateError;
+use spider_storage::db::DbError;
 use spider_storage::limits::MAX_DEPTH;
 use spider_storage::state::StorageServerError;
+use spider_storage::state::create_runtime_with_hooks;
 use spider_storage::test_hooks::ArmedHook;
 use spider_storage::test_hooks::HookAction;
 use spider_storage::test_hooks::HookCount;
 use spider_storage::test_hooks::HookFilter;
 use spider_storage::test_hooks::HookPoint;
+use spider_storage::test_hooks::TestHooks;
 
 use crate::runtime_infra::JobResult;
 use crate::runtime_infra::JobShape;
 use crate::runtime_infra::Lane;
+use crate::runtime_infra::StoppedEnv;
 use crate::runtime_infra::TestEnv;
 use crate::runtime_infra::assert_job_result;
 use crate::runtime_infra::assert_stale;
@@ -120,6 +124,194 @@ impl TestEnv {
             self.service.get_job_outputs(child_id).await.map(|_| ()),
             "the outputs",
         );
+    }
+
+    /// Stops the runtime, sets the state of each row of `forced_states`, and starts a new runtime.
+    ///
+    /// # Returns
+    ///
+    /// The restarted environment.
+    async fn restart_forcing_states(self, forced_states: &[(JobId, JobState)]) -> Self {
+        let stopped_env = self.stop().await;
+        for (job_id, state) in forced_states {
+            stopped_env.set_row_state(*job_id, *state).await;
+        }
+        stopped_env.start(TestHooks::default()).await
+    }
+
+    /// Asserts that a start failed the tree rooted at `root_id` as a whole because of `violation`:
+    ///
+    /// * Each job of `loaded_states` that was [`JobState::Ready`] at the start is
+    ///   [`JobState::Cancelled`].
+    /// * Each other job of `loaded_states` is [`JobState::Failed`] with the tree's error message.
+    /// * No other job of the tree has an error message.
+    ///
+    /// The tree's error message is `tree invariant violation: {violation}`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the assertion fails.
+    async fn assert_tree_failed(
+        &self,
+        root_id: JobId,
+        loaded_states: &[(JobId, JobState)],
+        violation: &str,
+        what: &str,
+    ) {
+        let error_message = format!("tree invariant violation: {violation}");
+        let mut expected_states = HashMap::new();
+        let mut expected_errors = HashMap::new();
+        for (job_id, loaded_state) in loaded_states {
+            if *loaded_state == JobState::Ready {
+                expected_states.insert(*job_id, JobState::Cancelled);
+            } else {
+                expected_states.insert(*job_id, JobState::Failed);
+                expected_errors.insert(*job_id, error_message.clone());
+            }
+        }
+        self.assert_states(&expected_states, &format!("{what}: after the failure"))
+            .await;
+        assert_eq!(
+            self.tree_errors(root_id).await,
+            expected_errors,
+            "{what}: the error messages"
+        );
+    }
+
+    /// Restarts the environment, asserts that the restart loads no job, and finishes the restarted
+    /// environment.
+    ///
+    /// # Panics
+    ///
+    /// Panics if:
+    ///
+    /// * A row of the database is not terminal, and so loaded by the restart.
+    /// * A task is published after the restart.
+    async fn assert_restart_loads_nothing(self, what: &str) {
+        let env = self.restart().await;
+        let non_terminal_rows: Vec<(JobId, JobState)> =
+            sqlx::query_as::<_, (JobId, JobState)>("SELECT `id`, `state` FROM `jobs`;")
+                .fetch_all(&env.pool)
+                .await
+                .expect("the rows query should succeed")
+                .into_iter()
+                .filter(|(_, state)| !state.is_terminal())
+                .collect();
+        assert_eq!(
+            non_terminal_rows,
+            [],
+            "{what}: the rows that the restart loaded"
+        );
+        env.assert_lanes_empty().await;
+        env.finish().await;
+    }
+}
+
+impl StoppedEnv {
+    /// Starts a runtime on the database, which must fail to start.
+    ///
+    /// # Returns
+    ///
+    /// The error of the start.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the start succeeds.
+    async fn start_failing(&self) -> StorageServerError {
+        create_runtime_with_hooks(&self.config, TestHooks::default())
+            .await
+            .err()
+            .expect("the start should fail")
+    }
+
+    /// # Returns
+    ///
+    /// The state of `job_id`'s row.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the query fails.
+    async fn row_state(&self, job_id: JobId) -> JobState {
+        sqlx::query_scalar::<_, JobState>("SELECT `state` FROM `jobs` WHERE `id` = ?;")
+            .bind(job_id)
+            .fetch_one(&self.pool)
+            .await
+            .expect("the row state query should succeed")
+    }
+
+    /// Sets the state of `job_id`'s row to `state`, with an end time exactly if `state` is
+    /// terminal.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the update fails or doesn't change exactly one row.
+    async fn set_row_state(&self, job_id: JobId, state: JobState) {
+        let result = sqlx::query(
+            "UPDATE `jobs` SET `state` = ?, `ended_at` = IF(?, CURRENT_TIMESTAMP, NULL) WHERE \
+             `id` = ?;",
+        )
+        .bind(state)
+        .bind(state.is_terminal())
+        .bind(job_id)
+        .execute(&self.pool)
+        .await
+        .expect("the row update should succeed");
+        assert_eq!(
+            result.rows_affected(),
+            1,
+            "the row of job {job_id} should change"
+        );
+    }
+
+    /// Sets the parent and the root of `job_id`'s row to `parent_id` and `root_id`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the update fails or doesn't change exactly one row.
+    async fn set_row_links(&self, job_id: JobId, parent_id: JobId, root_id: JobId) {
+        let result =
+            sqlx::query("UPDATE `jobs` SET `parent_id` = ?, `root_id` = ? WHERE `id` = ?;")
+                .bind(parent_id)
+                .bind(root_id)
+                .bind(job_id)
+                .execute(&self.pool)
+                .await
+                .expect("the row update should succeed");
+        assert_eq!(
+            result.rows_affected(),
+            1,
+            "the row of job {job_id} should change"
+        );
+    }
+
+    /// Sets the serialized outputs of `job_id`'s row to `serialized_outputs`.
+    ///
+    /// # Returns
+    ///
+    /// The serialized outputs that the row had.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a query fails.
+    async fn replace_row_outputs(
+        &self,
+        job_id: JobId,
+        serialized_outputs: Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        let previous_outputs = sqlx::query_scalar::<_, Option<Vec<u8>>>(
+            "SELECT `serialized_job_outputs` FROM `jobs` WHERE `id` = ?;",
+        )
+        .bind(job_id)
+        .fetch_one(&self.pool)
+        .await
+        .expect("the outputs query should succeed");
+        sqlx::query("UPDATE `jobs` SET `serialized_job_outputs` = ? WHERE `id` = ?;")
+            .bind(serialized_outputs)
+            .bind(job_id)
+            .execute(&self.pool)
+            .await
+            .expect("the outputs update should succeed");
+        previous_outputs
     }
 }
 
@@ -548,6 +740,490 @@ async fn a_restart_recovers_each_live_tree_with_its_own_committer() -> anyhow::R
         .await;
     env.assert_lanes_empty().await;
     env.assert_quiescent(first_root_id).await;
+    env.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_with_an_orphan() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let [parent_id, sibling_id] = env
+        .register_child_array(root_id, &[JobShape::ONE_TASK; 2])
+        .await;
+    let [orphan_id] = env.register_child_array(parent_id, &[WITH_CLEANUP]).await;
+
+    let env = env
+        .restart_forcing_states(&[(parent_id, JobState::Succeeded)])
+        .await;
+    env.assert_tree_failed(
+        root_id,
+        &[
+            (root_id, JobState::BlockingOnChildren),
+            (sibling_id, JobState::Running),
+            (orphan_id, JobState::Running),
+        ],
+        &format!(
+            "I3: the active job {orphan_id} has a parent {parent_id} that does not block on its \
+             children"
+        ),
+        "an orphan",
+    )
+    .await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("an orphan").await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_with_a_stuck_parent() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let root_id = env.start_root(&WITH_COMMIT).await;
+    let [parent_id] = env.register_child_array(root_id, &[WITH_COMMIT]).await;
+    let [leaf_id] = env
+        .register_child_array(parent_id, &[JobShape::ONE_TASK])
+        .await;
+
+    let env = env
+        .restart_forcing_states(&[(leaf_id, JobState::Succeeded)])
+        .await;
+    env.assert_tree_failed(
+        root_id,
+        &[
+            (root_id, JobState::BlockingOnChildren),
+            (parent_id, JobState::BlockingOnChildren),
+        ],
+        &format!("I2: the job {parent_id} blocks on its children without an active child"),
+        "a stuck parent",
+    )
+    .await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("a stuck parent").await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_whose_blocked_parent_has_a_failed_child() -> anyhow::Result<()> {
+    for forced_child_state in [JobState::Failed, JobState::Cancelled] {
+        let what = format!("the forced child state: {forced_child_state:?}");
+        let env = TestEnv::start().await;
+        let root_id = env.start_root(&JobShape::ONE_TASK).await;
+        let [failed_id, running_id] = env
+            .register_child_array(root_id, &[JobShape::ONE_TASK, WITH_CLEANUP])
+            .await;
+
+        let env = env
+            .restart_forcing_states(&[(failed_id, forced_child_state)])
+            .await;
+        env.assert_tree_failed(
+            root_id,
+            &[
+                (root_id, JobState::BlockingOnChildren),
+                (running_id, JobState::Running),
+            ],
+            &format!(
+                "I2: the job {root_id} blocks on its children with a failed or cancelled child"
+            ),
+            &what,
+        )
+        .await;
+        env.assert_lanes_empty().await;
+        env.assert_restart_loads_nothing(&what).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_with_a_cleanup_ready_child_of_a_blocked_parent() -> anyhow::Result<()>
+{
+    let env = TestEnv::start().await;
+    let root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let [cleanup_ready_id, running_id] = env
+        .register_child_array(root_id, &[WITH_CLEANUP, JobShape::ONE_TASK])
+        .await;
+
+    let env = env
+        .restart_forcing_states(&[(cleanup_ready_id, JobState::CleanupReady)])
+        .await;
+    env.assert_tree_failed(
+        root_id,
+        &[
+            (root_id, JobState::BlockingOnChildren),
+            (cleanup_ready_id, JobState::CleanupReady),
+            (running_id, JobState::Running),
+        ],
+        &format!(
+            "I2: the job {cleanup_ready_id} is cleanup-ready while its parent blocks on its \
+             children"
+        ),
+        "a cleanup-ready child",
+    )
+    .await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("a cleanup-ready child")
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_with_a_commit_ready_job_whose_child_has_not_succeeded()
+-> anyhow::Result<()> {
+    for forced_child_state in [None, Some(JobState::Failed), Some(JobState::Cancelled)] {
+        let what = format!("the forced child state: {forced_child_state:?}");
+        let env = TestEnv::start().await;
+        let root_id = env.start_root(&JobShape::ONE_TASK).await;
+        let [parent_id] = env.register_child_array(root_id, &[WITH_COMMIT]).await;
+        let [child_id] = env
+            .register_child_array(parent_id, &[JobShape::ONE_TASK])
+            .await;
+
+        let mut forced_states = vec![(parent_id, JobState::CommitReady)];
+        forced_states.extend(forced_child_state.map(|state| (child_id, state)));
+        let env = env.restart_forcing_states(&forced_states).await;
+        let mut loaded_states = vec![
+            (root_id, JobState::BlockingOnChildren),
+            (parent_id, JobState::CommitReady),
+        ];
+        if forced_child_state.is_none() {
+            loaded_states.push((child_id, JobState::Running));
+        }
+        env.assert_tree_failed(
+            root_id,
+            &loaded_states,
+            &format!("I2: the commit-ready job {parent_id} has a child that has not succeeded"),
+            &what,
+        )
+        .await;
+        env.assert_lanes_empty().await;
+        env.assert_restart_loads_nothing(&what).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_with_a_bad_parent_link() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let [moved_id, new_parent_id] = env
+        .register_child_array(root_id, &[JobShape::ONE_TASK; 2])
+        .await;
+    let [grandchild_id] = env
+        .register_child_array(new_parent_id, &[JobShape::ONE_TASK])
+        .await;
+    let stopped_env = env.stop().await;
+    stopped_env
+        .set_row_links(moved_id, new_parent_id, root_id)
+        .await;
+
+    let env = stopped_env.start(TestHooks::default()).await;
+    env.assert_tree_failed(
+        root_id,
+        &[
+            (root_id, JobState::BlockingOnChildren),
+            (moved_id, JobState::Running),
+            (new_parent_id, JobState::BlockingOnChildren),
+            (grandchild_id, JobState::Running),
+        ],
+        &format!("I1: the job {moved_id} has an ID not above its parent {new_parent_id}'s"),
+        "a bad parent link",
+    )
+    .await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("a bad parent link").await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_both_trees_that_a_misplaced_row_splits() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let [misplaced_id, child_id] = env
+        .register_child_array(root_id, &[JobShape::ONE_TASK; 2])
+        .await;
+    let other_root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let stopped_env = env.stop().await;
+    stopped_env
+        .set_row_links(misplaced_id, root_id, other_root_id)
+        .await;
+
+    let env = stopped_env.start(TestHooks::default()).await;
+    let violation =
+        format!("I1: the root of the job {misplaced_id} disagrees with its parent chain");
+    env.assert_tree_failed(
+        root_id,
+        &[
+            (root_id, JobState::BlockingOnChildren),
+            (child_id, JobState::Running),
+        ],
+        &violation,
+        "the tree of the misplaced row's parent",
+    )
+    .await;
+    env.assert_tree_failed(
+        other_root_id,
+        &[
+            (misplaced_id, JobState::Running),
+            (other_root_id, JobState::Running),
+        ],
+        &violation,
+        "the tree of the misplaced row's root",
+    )
+    .await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("a misplaced row").await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_whose_ready_or_running_root_has_child_rows() -> anyhow::Result<()> {
+    for forced_root_state in [JobState::Ready, JobState::Running] {
+        let what = format!("the forced root state: {forced_root_state:?}");
+        let env = TestEnv::start().await;
+        let root_id = env.start_root(&JobShape::ONE_TASK).await;
+        let [child_id] = env
+            .register_child_array(root_id, &[JobShape::ONE_TASK])
+            .await;
+
+        let env = env
+            .restart_forcing_states(&[(root_id, forced_root_state)])
+            .await;
+        env.assert_tree_failed(
+            root_id,
+            &[(root_id, forced_root_state), (child_id, JobState::Running)],
+            &format!("I1: the job {root_id} has child rows without having registered children"),
+            &what,
+        )
+        .await;
+        env.assert_lanes_empty().await;
+        env.assert_restart_loads_nothing(&what).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_with_a_ready_child() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let [ready_id, running_id] = env
+        .register_child_array(root_id, &[JobShape::ONE_TASK; 2])
+        .await;
+
+    let env = env
+        .restart_forcing_states(&[(ready_id, JobState::Ready)])
+        .await;
+    env.assert_tree_failed(
+        root_id,
+        &[
+            (root_id, JobState::BlockingOnChildren),
+            (ready_id, JobState::Ready),
+            (running_id, JobState::Running),
+        ],
+        &format!("I1: the non-root job {ready_id} is ready"),
+        "a ready child",
+    )
+    .await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("a ready child").await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_with_an_active_job_under_a_cleanup_ready_root() -> anyhow::Result<()>
+{
+    let env = TestEnv::start().await;
+    let root_id = env.start_root(&WITH_CLEANUP).await;
+    let [child_id] = env
+        .register_child_array(root_id, &[JobShape::ONE_TASK])
+        .await;
+
+    let env = env
+        .restart_forcing_states(&[(root_id, JobState::CleanupReady)])
+        .await;
+    env.assert_tree_failed(
+        root_id,
+        &[
+            (root_id, JobState::CleanupReady),
+            (child_id, JobState::Running),
+        ],
+        &format!("I4: the job {child_id} is abortable while its root is cleanup-ready or terminal"),
+        "an active job under a cleanup-ready root",
+    )
+    .await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("an active job under a cleanup-ready root")
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_with_a_cleanup_ready_job_under_a_commit_ready_root()
+-> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let root_id = env.start_root(&WITH_COMMIT).await;
+    let [child_id] = env
+        .register_child_array(root_id, &[JobShape::ONE_TASK])
+        .await;
+    let [grandchild_id] = env.register_child_array(child_id, &[WITH_CLEANUP]).await;
+
+    let env = env
+        .restart_forcing_states(&[
+            (root_id, JobState::CommitReady),
+            (child_id, JobState::Succeeded),
+            (grandchild_id, JobState::CleanupReady),
+        ])
+        .await;
+    env.assert_tree_failed(
+        root_id,
+        &[
+            (root_id, JobState::CommitReady),
+            (grandchild_id, JobState::CleanupReady),
+        ],
+        &format!(
+            "I4: the job {grandchild_id} is cleanup-ready while its root is neither cleanup-ready \
+             nor terminal"
+        ),
+        "a cleanup-ready job under a commit-ready root",
+    )
+    .await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("a cleanup-ready job under a commit-ready root")
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn a_healthy_tree_keeps_running_next_to_a_broken_one() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let broken_root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let [succeeded_id] = env
+        .register_child_array(broken_root_id, &[JobShape::ONE_TASK])
+        .await;
+    let healthy_root_id = env.start_root(&WITH_COMMIT).await;
+    let child_ids = env
+        .register_child_array(healthy_root_id, &[JobShape::ONE_TASK; 2])
+        .await;
+
+    let env = env
+        .restart_forcing_states(&[(succeeded_id, JobState::Succeeded)])
+        .await;
+    env.assert_tree_failed(
+        broken_root_id,
+        &[(broken_root_id, JobState::BlockingOnChildren)],
+        &format!("I2: the job {broken_root_id} blocks on its children without an active child"),
+        "the broken tree",
+    )
+    .await;
+    env.assert_states(
+        &HashMap::from([
+            (healthy_root_id, JobState::BlockingOnChildren),
+            (child_ids[0], JobState::Running),
+            (child_ids[1], JobState::Running),
+        ]),
+        "the healthy tree after the restart",
+    )
+    .await;
+    let ready_tasks: Vec<(JobId, TaskId)> = child_ids
+        .iter()
+        .map(|child_id| (*child_id, TaskId::Index(0)))
+        .collect();
+    env.drain_lane(Lane::Task, &ready_tasks).await;
+    env.assert_lanes_empty().await;
+
+    for (index, child_id) in child_ids.iter().enumerate() {
+        assert_eq!(
+            env.run_task(*child_id, 0, &value(0x80, index)).await,
+            JobState::Succeeded
+        );
+    }
+    env.assert_job_state(healthy_root_id, JobState::CommitReady)
+        .await;
+    let (commit_instance_id, _) = env.commit_instance(healthy_root_id).await;
+    assert_eq!(
+        env.commit_success(healthy_root_id, commit_instance_id)
+            .await?,
+        JobState::Succeeded
+    );
+    env.assert_quiescent(healthy_root_id).await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("a healthy tree next to a broken one")
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
+async fn a_corrupted_row_fails_every_startup_before_any_tree_is_checked() -> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let broken_root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let [succeeded_id] = env
+        .register_child_array(broken_root_id, &[JobShape::ONE_TASK])
+        .await;
+    let corrupted_root_id = env.start_root(&JobShape::ONE_TASK).await;
+    let [running_id] = env
+        .register_child_array(corrupted_root_id, &[JobShape::ONE_TASK])
+        .await;
+    let stopped_env = env.stop().await;
+    stopped_env
+        .set_row_state(succeeded_id, JobState::Succeeded)
+        .await;
+    let outputs = stopped_env
+        .replace_row_outputs(corrupted_root_id, None)
+        .await;
+
+    let expected_message =
+        format!("job `{corrupted_root_id}` blocks on its children without outputs");
+    for start in ["the first start", "the second start"] {
+        let error = stopped_env.start_failing().await;
+        assert!(
+            matches!(
+                &error,
+                StorageServerError::Db(DbError::CorruptedDbState(message))
+                    if *message == expected_message
+            ),
+            "{start}: the start should fail on the corrupted row, got {error:?}"
+        );
+        assert_eq!(
+            stopped_env.row_state(broken_root_id).await,
+            JobState::BlockingOnChildren,
+            "{start}: the broken tree should not fail"
+        );
+    }
+
+    assert_eq!(
+        stopped_env
+            .replace_row_outputs(corrupted_root_id, outputs)
+            .await,
+        None
+    );
+    let env = stopped_env.start(TestHooks::default()).await;
+    env.assert_tree_failed(
+        broken_root_id,
+        &[(broken_root_id, JobState::BlockingOnChildren)],
+        &format!("I2: the job {broken_root_id} blocks on its children without an active child"),
+        "the broken tree",
+    )
+    .await;
+    env.drain_lane(Lane::Task, &[(running_id, TaskId::Index(0))])
+        .await;
+    assert_eq!(
+        env.run_task(running_id, 0, &value(0xa0, 0)).await,
+        JobState::Succeeded
+    );
+    env.assert_job_state(corrupted_root_id, JobState::Succeeded)
+        .await;
+    env.assert_lanes_empty().await;
     env.finish().await;
     Ok(())
 }
