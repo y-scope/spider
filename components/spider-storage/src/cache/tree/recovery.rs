@@ -126,16 +126,17 @@ impl LoadedTree {
     ///
     /// * [`TreeFailure`] if the tree breaks a tree invariant.
     pub(crate) fn check(&self) -> Result<TreeStructure, TreeFailure> {
-        let structure = TreeStructure::from_rows(
-            self.root_id,
-            self.jobs.iter().map(|job| RecoveredRow::from(&job.context)),
-        );
-        let Some(violation) = self
-            .check_jobs()
-            .and_then(|()| structure.check_invariants())
-            .err()
-        else {
-            return Ok(structure);
+        let violation = if let Err(violation) = self.check_jobs() {
+            violation
+        } else {
+            let structure = TreeStructure::from_rows(
+                self.root_id,
+                self.jobs.iter().map(|job| RecoveredRow::from(&job.context)),
+            );
+            let Err(violation) = structure.check_invariants() else {
+                return Ok(structure);
+            };
+            violation
         };
         let error_message = format!("tree invariant violation: {violation}");
         let updates = self
