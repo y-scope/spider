@@ -225,10 +225,10 @@ impl Task {
 
     /// # Returns
     ///
-    /// Whether this task has no parent tasks. A task with no parent tasks is considered a root
+    /// Whether this task has no parent tasks. A task with no parent tasks is considered an entry
     /// task.
     #[must_use]
-    pub const fn is_root_task(&self) -> bool {
+    pub const fn is_entry_task(&self) -> bool {
         self.parent_indices.is_empty()
     }
 
@@ -2872,7 +2872,7 @@ mod tests {
             .get_task(second_task_idx)
             .expect("second task should exist");
         assert!(second_task.is_input_task());
-        assert!(!second_task.is_root_task());
+        assert!(!second_task.is_entry_task());
         assert_eq!(second_task.get_parent_indices(), &[first_task_idx]);
 
         let first_task = graph

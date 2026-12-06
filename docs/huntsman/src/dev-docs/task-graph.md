@@ -18,10 +18,10 @@ A task is a vertex in the task graph. Each task contains metadata required for e
 
 Tasks are classified based on their position in the graph:
 
-* Root task: A task with no parent tasks. It serves as a starting point for execution.
-* Input task: A task whose inputs are all job inputs. Every root task is an input task. An input
+* Entry task: A task with no parent tasks. It serves as a starting point for execution.
+* Input task: A task whose inputs are all job inputs. Every entry task is an input task. An input
   task may still have parent tasks through [control-flow dependencies](#control-flow-dependencies),
-  in which case it isn't a root task.
+  in which case it isn't an entry task.
 * Output task: A task with no child tasks of either kind of dependency. It represents a terminal
   point in the execution, and its outputs are the job outputs.
 * Intermediate task: A task that has both parent and child tasks.
@@ -120,8 +120,8 @@ without passing any data between them:
 ### Execution implication
 
 In Spider, a task is eligible to be scheduled for execution if and only if all its parent tasks
-(data-flow and control-flow) have completed successfully. A root task is eligible as soon as the job
-starts.
+(data-flow and control-flow) have completed successfully. An entry task is eligible as soon as the
+job starts.
 
 ### Termination tasks
 

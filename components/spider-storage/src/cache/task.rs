@@ -651,7 +651,7 @@ impl SharedTaskControlBlock {
     ) -> Result<Self, InternalError> {
         let index = task.get_index();
         let num_parents = task.get_parent_indices().len();
-        let state = if task.is_root_task() {
+        let state = if task.is_entry_task() {
             TaskState::Ready
         } else {
             TaskState::Pending
@@ -1804,7 +1804,7 @@ mod tests {
         for task_func in ["task_a", "task_b"] {
             submitted
                 .insert_task(new_task_descriptor(task_func))
-                .expect("root task insertion should succeed");
+                .expect("entry task insertion should succeed");
         }
         submitted
             .insert_task(TaskDescriptor {
