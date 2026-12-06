@@ -1067,6 +1067,43 @@ async fn startup_fails_a_tree_with_an_active_job_under_a_cleanup_ready_root() ->
 
 #[tokio::test]
 #[ignore = "requires MariaDB"]
+async fn startup_fails_a_tree_with_a_cleanup_ready_job_under_a_commit_ready_root()
+-> anyhow::Result<()> {
+    let env = TestEnv::start().await;
+    let root_id = env.start_root(&WITH_COMMIT).await;
+    let [child_id] = env
+        .register_child_array(root_id, &[JobShape::ONE_TASK])
+        .await;
+    let [grandchild_id] = env.register_child_array(child_id, &[WITH_CLEANUP]).await;
+
+    let env = env
+        .restart_forcing_states(&[
+            (root_id, JobState::CommitReady),
+            (child_id, JobState::Succeeded),
+            (grandchild_id, JobState::CleanupReady),
+        ])
+        .await;
+    env.assert_tree_failed(
+        root_id,
+        &[
+            (root_id, JobState::CommitReady),
+            (grandchild_id, JobState::CleanupReady),
+        ],
+        &format!(
+            "I4: the job {grandchild_id} is cleanup-ready while its root is neither cleanup-ready \
+             nor terminal"
+        ),
+        "a cleanup-ready job under a commit-ready root",
+    )
+    .await;
+    env.assert_lanes_empty().await;
+    env.assert_restart_loads_nothing("a cleanup-ready job under a commit-ready root")
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires MariaDB"]
 async fn a_healthy_tree_keeps_running_next_to_a_broken_one() -> anyhow::Result<()> {
     let env = TestEnv::start().await;
     let broken_root_id = env.start_root(&JobShape::ONE_TASK).await;

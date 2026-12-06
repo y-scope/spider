@@ -164,7 +164,8 @@ impl TreeStructure {
 
     /// # Returns
     ///
-    /// An iterator over the tree's jobs and their nodes, in ascending ID order.
+    /// An iterator over the tree's jobs and their nodes, in ascending ID order, which it collects
+    /// and sorts on every call.
     pub(crate) fn nodes(&self) -> impl Iterator<Item = (JobId, &TreeNode)> {
         let mut nodes: Vec<(JobId, &TreeNode)> = self
             .nodes
@@ -187,11 +188,12 @@ impl TreeStructure {
         self.check_invariants()
     }
 
-    /// Checks the tree invariants that the structure can break, job by job in ascending ID order,
-    /// then the numbers of active children.
+    /// Checks the tree invariants that the structure can break, job by job, then the numbers of
+    /// active children. It visits the jobs in no particular order, so it reports one of the
+    /// violations of a tree that breaks several.
     ///
-    /// It sorts and visits every job of the tree, so it costs O(n log n) in the number of jobs n.
-    /// It's meant only for the startup check of loaded trees (see
+    /// It visits every job of the tree twice, so it costs linear time in the number of jobs. It's
+    /// meant only for the startup check of loaded trees (see
     /// [`LoadedTree::check`](super::LoadedTree::check)) and for debug assertions (see
     /// [`Self::debug_check_invariants`]), not for the committer's or a request's path.
     ///
@@ -211,6 +213,8 @@ impl TreeStructure {
     ///   its parent is not in the tree as [`JobState::BlockingOnChildren`].
     /// * [`Violation::InactiveChildOfBlockingJob`] if a job is [`JobState::CleanupReady`] and its
     ///   parent blocks on its children.
+    /// * [`Violation::CleanupReadyJobOfActiveRoot`] if the root is in the tree and not
+    ///   [`JobState::CleanupReady`], and a job is [`JobState::CleanupReady`].
     /// * [`Violation::BlockingJobWithoutActiveChild`] if a job blocks on its children without an
     ///   active child.
     /// * [`Violation::ActiveChildCountMismatch`] if a job that blocks on its children counts a
@@ -222,7 +226,7 @@ impl TreeStructure {
             .get(&self.root_id)
             .is_none_or(|root| root.state == JobState::CleanupReady);
         let mut num_active_children: HashMap<JobId, usize> = HashMap::new();
-        for (job_id, node) in self.nodes() {
+        for (&job_id, node) in &self.nodes {
             if node.state.is_terminal() {
                 return Err(Violation::TerminalJobInTree {
                     job_id,
@@ -258,11 +262,14 @@ impl TreeStructure {
                     return Err(Violation::ActiveJobWithoutBlockingParent { job_id, parent_id });
                 }
             }
+            if !is_root_inactive && node.state == JobState::CleanupReady {
+                return Err(Violation::CleanupReadyJobOfActiveRoot(job_id));
+            }
             if node.state == JobState::BlockingOnChildren && node.num_active_children == 0 {
                 return Err(Violation::BlockingJobWithoutActiveChild(job_id));
             }
         }
-        for (job_id, node) in self.nodes() {
+        for (&job_id, node) in &self.nodes {
             let num_counted_children = num_active_children.get(&job_id).copied().unwrap_or(0);
             if node.state == JobState::BlockingOnChildren
                 && node.num_active_children != num_counted_children
@@ -447,6 +454,13 @@ pub enum Violation {
     /// A job is abortable while the root is [`JobState::CleanupReady`] or terminal.
     #[error("I4: the job {0} is abortable while its root is cleanup-ready or terminal")]
     AbortableJobOfInactiveRoot(JobId),
+
+    /// A job is [`JobState::CleanupReady`] while the root is in the tree and not
+    /// [`JobState::CleanupReady`].
+    #[error(
+        "I4: the job {0} is cleanup-ready while its root is neither cleanup-ready nor terminal"
+    )]
+    CleanupReadyJobOfActiveRoot(JobId),
 }
 
 #[cfg(test)]
@@ -2357,7 +2371,7 @@ mod tests {
     }
 
     #[test]
-    fn check_invariants_reports_an_abortable_job_of_an_inactive_root() {
+    fn check_invariants_reports_a_job_state_that_the_root_state_rules_out() {
         const CLEANUP_READY_ROOT: TreeNode = TreeNode {
             state: JobState::CleanupReady,
             ..PLAIN_NODE
@@ -2375,6 +2389,7 @@ mod tests {
                 (3, GRANDCHILD),
             ],
         );
+        cancelled_root_tree.apply_state(JobId::from(3), JobState::Succeeded);
         cancelled_root_tree.apply_state(ROOT_ID, JobState::Cancelled);
         for (description, structure, expected) in [
             (
@@ -2416,6 +2431,32 @@ mod tests {
                 "a cancelled root with a blocking child",
                 cancelled_root_tree,
                 Err(Violation::AbortableJobOfInactiveRoot(JobId::from(2))),
+            ),
+            (
+                "a commit-ready root with a cleanup-ready grandchild under a succeeded child",
+                {
+                    let mut structure = tree(
+                        TreeNode {
+                            state: JobState::CommitReady,
+                            has_commit: true,
+                            ..PLAIN_NODE
+                        },
+                        [
+                            (2, CHILD_NODE),
+                            (
+                                3,
+                                TreeNode {
+                                    state: JobState::CleanupReady,
+                                    has_cleanup: true,
+                                    ..GRANDCHILD
+                                },
+                            ),
+                        ],
+                    );
+                    structure.apply_state(JobId::from(2), JobState::Succeeded);
+                    structure
+                },
+                Err(Violation::CleanupReadyJobOfActiveRoot(JobId::from(3))),
             ),
         ] {
             assert_eq!(structure.check_invariants(), expected, "{description}");

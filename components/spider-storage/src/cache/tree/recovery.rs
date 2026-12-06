@@ -585,16 +585,13 @@ mod tests {
             ),
             (
                 "a blocking orphan of a terminal root",
-                vec![
-                    (
-                        row(2, 1, JobState::BlockingOnChildren),
-                        vec![JobState::Running],
-                    ),
-                    (row(3, 2, JobState::Running), Vec::new()),
-                ],
+                vec![(
+                    row(2, 1, JobState::BlockingOnChildren),
+                    vec![JobState::Succeeded],
+                )],
                 tree_failure(
                     "I4: the job 2 is abortable while its root is cleanup-ready or terminal",
-                    &[(2, JobState::BlockingOnChildren), (3, JobState::Running)],
+                    &[(2, JobState::BlockingOnChildren)],
                 ),
             ),
         ]);
