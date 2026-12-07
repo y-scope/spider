@@ -17,6 +17,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::task::PreparedChild;
+use crate::cache::tree::Lane;
 use crate::cache::tree::Pending;
 use crate::cache::tree::TreeControlBlock;
 use crate::cache::tree::TreeEvent;
@@ -378,6 +379,16 @@ pub(super) fn registration(children: Vec<PreparedChild>) -> TreeEventKind {
     TreeEventKind::RegularTasksDone {
         outputs: vec![vec![1]],
         children,
+    }
+}
+
+/// # Returns
+///
+/// A terminal failure, with `message`, of a regular task.
+pub(super) fn failure(message: &str) -> TreeEventKind {
+    TreeEventKind::TerminalFailure {
+        lane: Lane::Regular,
+        message: message.to_owned(),
     }
 }
 

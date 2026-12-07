@@ -11,6 +11,7 @@ use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
 use crate::cache::job::SharedJobControlBlock;
 use crate::cache::task::PreparedChild;
+use crate::cache::tree::EventReceivers;
 use crate::cache::tree::Pending;
 use crate::cache::tree::Plan;
 use crate::cache::tree::Publication;
@@ -21,6 +22,7 @@ use crate::db::InternalJobOrchestration;
 use crate::db::JobStateUpdate;
 use crate::db::TreeTransition;
 use crate::inbound_queue::InboundQueueSender;
+use crate::state::recovery::RecoveredJobTree;
 use crate::state::tree_committer::CommitterEnv;
 use crate::state::tree_committer::planned_round::PlannedRound;
 use crate::task_instance_pool::TaskInstancePoolConnector;
@@ -80,6 +82,29 @@ impl<
             structure: TreeStructure::new_root(root_id, node),
             jcbs: HashMap::from([(root_id, root)]),
         }
+    }
+
+    /// Factory function.
+    ///
+    /// # Returns
+    ///
+    /// A tuple containing:
+    ///
+    /// * The committer of `tree`, a recovered tree.
+    /// * The receivers of the tree's events.
+    pub(super) fn new_recovered(
+        env: Arc<
+            CommitterEnv<InboundQueueSenderType, DbConnectorType, TaskInstancePoolConnectorType>,
+        >,
+        tree: RecoveredJobTree<InboundQueueSenderType, TaskInstancePoolConnectorType>,
+    ) -> (Self, EventReceivers) {
+        let (structure, jcbs, receivers) = tree.into_parts();
+        let committer = Self {
+            env,
+            structure,
+            jcbs: jcbs.into_iter().map(|jcb| (jcb.id(), jcb)).collect(),
+        };
+        (committer, receivers)
     }
 
     /// Runs one round over the events in `in_flight`:
@@ -212,8 +237,8 @@ impl<
     ///
     /// The database insertions of the children that the registering events of `round` carry, in the
     /// order of [`PlannedRound::registered_child_sets`] and, within each event, in order. Each
-    /// child is inserted under its registering job, in the committer's tree and in the registering
-    /// job's resource group.
+    /// child is inserted under its registering job, one level below it in the committer's tree, and
+    /// in the registering job's resource group.
     fn child_insertions<'round_lifetime>(
         &self,
         round: &'round_lifetime PlannedRound<'_>,
@@ -222,10 +247,12 @@ impl<
         round
             .registered_child_sets()
             .flat_map(|(parent_id, children)| {
-                let resource_group_id = self.jcb(parent_id).owner_id();
+                let parent = self.jcb(parent_id);
+                let (depth, resource_group_id) = (parent.child_depth(), parent.owner_id());
                 children.iter().map(move |child| ChildJobInsertion {
                     parent_id,
                     root_id,
+                    depth,
                     resource_group_id,
                     compressed_job_submission: child.submission(),
                 })
@@ -392,7 +419,7 @@ impl<
     /// Panics if any check fails.
     #[cfg(any(test, debug_assertions))]
     async fn assert_invariants(&self) {
-        if let Err(violation) = self.structure.check_invariants() {
+        if let Err(violation) = self.structure.debug_check_invariants() {
             panic!("the tree should keep its invariants after a round: {violation}");
         }
         let mut num_jobs = 0;

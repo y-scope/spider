@@ -5,7 +5,6 @@ use spider_utils::wire::WireError;
 use tokio::task::JoinError;
 
 use crate::db::DbError;
-use crate::db::JobLineage;
 use crate::job_submission::JobSubmissionError;
 use crate::limits::MAX_CHILDREN_PER_JOB;
 use crate::limits::MAX_JOB_CHILDREN_SIZE;
@@ -159,8 +158,15 @@ pub enum InternalError {
     #[error("job {job_id:?} is cached as {state}, but its tree no longer tracks it")]
     UntrackedLiveJob { job_id: JobId, state: JobState },
 
-    #[error("child job {job_id:?} can't be recovered: {lineage:?}")]
-    UnrecoverableChildJob { job_id: JobId, lineage: JobLineage },
+    #[error("failed to recover job {job_id:?} of the tree rooted at {root_id:?}: {source}")]
+    JobRecoveryFailure {
+        job_id: JobId,
+        root_id: JobId,
+        source: Box<CacheError>,
+    },
+
+    #[error("recovering a job tree panicked: {0}")]
+    TreeRecoveryPanicked(JoinError),
 
     #[error(transparent)]
     WireError(#[from] WireError),

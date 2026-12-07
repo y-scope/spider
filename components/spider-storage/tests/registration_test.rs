@@ -269,6 +269,7 @@ async fn a_report_with_children_blocks_its_job_and_inserts_them_once() -> anyhow
                 id: *child_id,
                 parent_id: Some(parent_id),
                 root_id: Some(parent_id),
+                depth: 1,
                 state: JobState::Running,
                 compressed_serialized_task_graph: task_graph,
             })
