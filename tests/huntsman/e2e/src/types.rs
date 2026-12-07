@@ -22,7 +22,7 @@ pub struct JobSubmission {
     /// The task graph describing the job's computation.
     pub task_graph: TaskGraph,
 
-    /// The task graph input supplied to the job's entry tasks.
+    /// The task graph input supplied to the job's input tasks.
     pub task_graph_input: TaskGraphInput,
 
     /// The credentials of the external resource group that the job runs in.
