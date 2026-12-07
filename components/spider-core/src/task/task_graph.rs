@@ -290,7 +290,7 @@ impl Task {
         let has_control_only_parents = parent_indices
             .tagged_indices
             .iter()
-            .any(|(_, parent_source)| *parent_source == ParentSource::WaitFor);
+            .any(|tagged_parent_idx| tagged_parent_idx.parent_source == ParentSource::WaitFor);
         Self {
             idx,
             tdl_context,
@@ -299,7 +299,7 @@ impl Task {
             parent_indices: parent_indices
                 .tagged_indices
                 .into_iter()
-                .map(|(task_idx, _)| task_idx)
+                .map(|tagged_parent_idx| tagged_parent_idx.task_idx)
                 .collect(),
             has_control_only_parents,
             child_indices: Vec::new(),
@@ -662,7 +662,11 @@ impl TaskGraph {
             }
             None => self.create_job_inputs(task_idx, inputs),
         };
-        for (parent_idx, parent_source) in &parent_indices.tagged_indices {
+        for TaggedParentIndex {
+            task_idx: parent_idx,
+            parent_source,
+        } in &parent_indices.tagged_indices
+        {
             let parent_task = self
                 .tasks
                 .get_mut(*parent_idx)
@@ -816,20 +820,22 @@ impl TaskGraph {
             });
         }
 
-        let mut tagged_parent_indices: Vec<(TaskIndex, ParentSource)> = input_sources
+        let mut tagged_parent_indices: Vec<TaggedParentIndex> = input_sources
             .unwrap_or_default()
             .iter()
-            .map(|input_source| (input_source.task_idx, ParentSource::InputSource))
-            .chain(
-                wait_for
-                    .into_iter()
-                    .map(|task_idx| (task_idx, ParentSource::WaitFor)),
-            )
+            .map(|input_source| TaggedParentIndex {
+                task_idx: input_source.task_idx,
+                parent_source: ParentSource::InputSource,
+            })
+            .chain(wait_for.into_iter().map(|task_idx| TaggedParentIndex {
+                task_idx,
+                parent_source: ParentSource::WaitFor,
+            }))
             .collect();
-        // Sort by the whole tuple rather than by the task index alone, so that a task's data-flow
-        // entry precedes its `wait_for` entries and is the one kept by `dedup_by_key`.
+        // Sort by both fields rather than by the task index alone, so that a task's data-flow entry
+        // precedes its `wait_for` entries and is the one kept by `dedup_by_key`.
         tagged_parent_indices.sort_unstable();
-        tagged_parent_indices.dedup_by_key(|(task_idx, _)| *task_idx);
+        tagged_parent_indices.dedup_by_key(|tagged_parent_idx| tagged_parent_idx.task_idx);
         Ok(ParentIndices {
             tagged_indices: tagged_parent_indices,
         })
@@ -1088,7 +1094,20 @@ static TASK_GRAPH_SCHEMA_COMPATIBLE_VERSION_REQUIREMENT: std::sync::LazyLock<Ver
 ///   index is tagged with [`ParentSource::InputSource`] if the task's inputs reference the parent
 ///   task, or with [`ParentSource::WaitFor`] otherwise.
 struct ParentIndices {
-    tagged_indices: Vec<(TaskIndex, ParentSource)>,
+    tagged_indices: Vec<TaggedParentIndex>,
+}
+
+/// A parent task index tagged with the source that references the parent task.
+///
+/// The fields are declared in sort order, so that the derived ordering sorts by the task index
+/// first and by the source second.
+///
+/// * `task_idx` - The index of the parent task.
+/// * `parent_source` - The source that references the parent task.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct TaggedParentIndex {
+    task_idx: TaskIndex,
+    parent_source: ParentSource,
 }
 
 /// The source that references a parent task of a task to be inserted into a task graph.
