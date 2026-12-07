@@ -272,6 +272,11 @@ impl Task {
         &self.execution_policy
     }
 
+    /// Creates a task with no child tasks.
+    ///
+    /// # Returns
+    ///
+    /// The newly created task.
     fn new(
         idx: TaskIndex,
         tdl_context: TdlContext,
