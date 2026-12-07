@@ -1096,7 +1096,7 @@ struct ParentIndices {
 ///
 /// The variants are declared in sort order, so that an entry from the task's input sources sorts
 /// before a `wait_for` entry of the same parent task.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum ParentSource {
     InputSource,
     WaitFor,
