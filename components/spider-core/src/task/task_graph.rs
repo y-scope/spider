@@ -287,13 +287,21 @@ impl Task {
         output_dep_indices: Vec<DataflowDependencyIndex>,
         parent_indices: ParentIndices,
     ) -> Self {
+        let has_control_only_parents = parent_indices
+            .tagged_indices
+            .iter()
+            .any(|(_, parent_source)| *parent_source == ParentSource::WaitFor);
         Self {
             idx,
             tdl_context,
             execution_policy: execution_policy.unwrap_or_default(),
             has_only_job_inputs,
-            parent_indices: parent_indices.indices,
-            has_control_only_parents: parent_indices.has_control_only_parents,
+            parent_indices: parent_indices
+                .tagged_indices
+                .into_iter()
+                .map(|(task_idx, _)| task_idx)
+                .collect(),
+            has_control_only_parents,
             child_indices: Vec::new(),
             has_dataflow_children: false,
             input_dep_indices,
@@ -621,8 +629,8 @@ impl TaskGraph {
     ///
     /// # Panics
     ///
-    /// Panics if any computed parent task index or input source references a non-existent task,
-    /// which indicates a bug in the task graph implementation.
+    /// Panics if any computed parent task index references a non-existent task, which indicates a
+    /// bug in the task graph implementation.
     pub fn insert_task(&mut self, task_descriptor: TaskDescriptor) -> Result<TaskIndex, Error> {
         let TaskDescriptor {
             tdl_context,
@@ -654,17 +662,15 @@ impl TaskGraph {
             }
             None => self.create_job_inputs(task_idx, inputs),
         };
-        for parent_idx in &parent_indices.indices {
-            self.tasks
+        for (parent_idx, parent_source) in &parent_indices.tagged_indices {
+            let parent_task = self
+                .tasks
                 .get_mut(*parent_idx)
-                .expect("parent indices should be validated in the previous step")
-                .add_child(task_idx);
-        }
-        for input_source in input_sources.iter().flatten() {
-            self.tasks
-                .get_mut(input_source.task_idx)
-                .expect("input sources should be validated in the previous step")
-                .has_dataflow_children = true;
+                .expect("parent indices should be validated in the previous step");
+            parent_task.add_child(task_idx);
+            if *parent_source == ParentSource::InputSource {
+                parent_task.has_dataflow_children = true;
+            }
         }
 
         let mut output_dep_indices: Vec<DataflowDependencyIndex> = Vec::new();
@@ -785,7 +791,7 @@ impl TaskGraph {
     ///
     /// # Returns
     ///
-    /// The parent task indices on success.
+    /// The parent task indices, each tagged with the source that references it, on success.
     ///
     /// # Errors
     ///
@@ -824,15 +830,8 @@ impl TaskGraph {
         // entry precedes its `wait_for` entries and is the one kept by `dedup_by_key`.
         tagged_parent_indices.sort_unstable();
         tagged_parent_indices.dedup_by_key(|(task_idx, _)| *task_idx);
-        let has_control_only_parents = tagged_parent_indices
-            .iter()
-            .any(|(_, parent_source)| *parent_source == ParentSource::WaitFor);
         Ok(ParentIndices {
-            indices: tagged_parent_indices
-                .into_iter()
-                .map(|(task_idx, _)| task_idx)
-                .collect(),
-            has_control_only_parents,
+            tagged_indices: tagged_parent_indices,
         })
     }
 
@@ -1085,11 +1084,11 @@ static TASK_GRAPH_SCHEMA_COMPATIBLE_VERSION_REQUIREMENT: std::sync::LazyLock<Ver
 
 /// The parent tasks of a task to be inserted into a task graph.
 ///
-/// * `indices` - The parent task indices, sorted in ascending order without duplicates.
-/// * `has_control_only_parents` - Whether any parent task isn't referenced by the task's inputs.
+/// * `tagged_indices` - The parent task indices, sorted in ascending order without duplicates. Each
+///   index is tagged with [`ParentSource::InputSource`] if the task's inputs reference the parent
+///   task, or with [`ParentSource::WaitFor`] otherwise.
 struct ParentIndices {
-    indices: Vec<TaskIndex>,
-    has_control_only_parents: bool,
+    tagged_indices: Vec<(TaskIndex, ParentSource)>,
 }
 
 /// The source that references a parent task of a task to be inserted into a task graph.
