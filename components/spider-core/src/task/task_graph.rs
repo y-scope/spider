@@ -301,6 +301,37 @@ impl Task {
     fn add_child(&mut self, idx: TaskIndex) {
         self.child_indices.push(idx);
     }
+
+    /// Computes the parent tasks that this task depends on only through control flow.
+    ///
+    /// # Returns
+    ///
+    /// The indices of the parent tasks not referenced by `input_sources`, sorted in ascending order
+    /// without duplicates.
+    fn compute_wait_for(&self, input_sources: Option<&[TaskInputOutputIndex]>) -> Vec<TaskIndex> {
+        let Some(input_sources) = input_sources else {
+            return self.parent_indices.clone();
+        };
+        let mut dataflow_parent_indices: Vec<TaskIndex> = input_sources
+            .iter()
+            .map(|input_source| input_source.task_idx)
+            .collect();
+        dataflow_parent_indices.sort_unstable();
+        dataflow_parent_indices.dedup();
+
+        // `parent_indices` is sorted without duplicates and contains every data-flow parent, as
+        // computed by `TaskGraph::validate_and_compute_parent_indices`.
+        if dataflow_parent_indices.len() == self.parent_indices.len() {
+            return Vec::new();
+        }
+
+        let mut dataflow_parent_idx_iter = dataflow_parent_indices.into_iter().peekable();
+        self.parent_indices
+            .iter()
+            .copied()
+            .filter(|parent_idx| dataflow_parent_idx_iter.next_if_eq(parent_idx).is_none())
+            .collect()
+    }
 }
 
 /// Represents a data-flow dependency connecting tasks in a task graph.
@@ -947,17 +978,7 @@ impl TaskGraph {
                         .collect(),
                 )
             };
-            let wait_for = task
-                .get_parent_indices()
-                .iter()
-                .copied()
-                .filter(|parent_idx| {
-                    !input_sources
-                        .iter()
-                        .flatten()
-                        .any(|input_source| input_source.task_idx == *parent_idx)
-                })
-                .collect();
+            let wait_for = task.compute_wait_for(input_sources.as_deref());
             let execution_policy = if task.execution_policy == ExecutionPolicy::default() {
                 None
             } else {

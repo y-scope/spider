@@ -528,6 +528,30 @@ fn control_flow_dependencies_round_trip_in_normalized_form() -> anyhow::Result<(
           "outputs": [],
           "input_sources": null,
           "wait_for": [2, 2]
+        },
+        {
+          "tdl_context": {"package": "test_pkg", "task_func": "fn_5"},
+          "inputs": [],
+          "outputs": [
+            {"Value": {"Primitive": {"Int": "Int32"}}},
+            {"Value": {"Primitive": {"Int": "Int32"}}}
+          ],
+          "input_sources": null
+        },
+        {
+          "tdl_context": {"package": "test_pkg", "task_func": "fn_6"},
+          "inputs": [
+            {"Value": {"Primitive": {"Int": "Int32"}}},
+            {"Value": {"Primitive": {"Int": "Int32"}}},
+            {"Value": {"Primitive": {"Int": "Int32"}}}
+          ],
+          "outputs": [],
+          "input_sources": [
+            {"task_idx": 4, "position": 1},
+            {"task_idx": 0, "position": 0},
+            {"task_idx": 4, "position": 0}
+          ],
+          "wait_for": [3, 0]
         }
       ]
     }"#;
@@ -539,6 +563,7 @@ fn control_flow_dependencies_round_trip_in_normalized_form() -> anyhow::Result<(
         serde_json::from_str(TASK_GRAPH_WITH_WAIT_FOR_IN_JSON)?;
     expected_serialized_task_graph["tasks"][2]["wait_for"] = serde_json::json!([1]);
     expected_serialized_task_graph["tasks"][3]["wait_for"] = serde_json::json!([2]);
+    expected_serialized_task_graph["tasks"][5]["wait_for"] = serde_json::json!([3]);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&serialized_task_graph)?,
         expected_serialized_task_graph
