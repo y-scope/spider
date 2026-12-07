@@ -196,6 +196,7 @@ pub struct Task {
     parent_indices: Vec<TaskIndex>,
     has_control_only_parents: bool,
     child_indices: Vec<TaskIndex>,
+    has_dataflow_children: bool,
     input_dep_indices: Vec<DataflowDependencyIndex>,
     output_dep_indices: Vec<DataflowDependencyIndex>,
 }
@@ -235,11 +236,11 @@ impl Task {
 
     /// # Returns
     ///
-    /// Whether this task has no child tasks. A task with no child tasks is considered an output
+    /// Whether no other task consumes any output of this task. Such a task is considered an output
     /// task.
     #[must_use]
     pub const fn is_output_task(&self) -> bool {
-        self.child_indices.is_empty()
+        !self.has_dataflow_children
     }
 
     #[must_use]
@@ -294,6 +295,7 @@ impl Task {
             parent_indices: parent_indices.indices,
             has_control_only_parents: parent_indices.has_control_only_parents,
             child_indices: Vec::new(),
+            has_dataflow_children: false,
             input_dep_indices,
             output_dep_indices,
         }
@@ -619,8 +621,8 @@ impl TaskGraph {
     ///
     /// # Panics
     ///
-    /// Panics if any computed parent task index references a non-existent task, which indicates a
-    /// bug in the task graph implementation.
+    /// Panics if any computed parent task index or input source references a non-existent task,
+    /// which indicates a bug in the task graph implementation.
     pub fn insert_task(&mut self, task_descriptor: TaskDescriptor) -> Result<TaskIndex, Error> {
         let TaskDescriptor {
             tdl_context,
@@ -657,6 +659,12 @@ impl TaskGraph {
                 .get_mut(*parent_idx)
                 .expect("parent indices should be validated in the previous step")
                 .add_child(task_idx);
+        }
+        for input_source in input_sources.iter().flatten() {
+            self.tasks
+                .get_mut(input_source.task_idx)
+                .expect("input sources should be validated in the previous step")
+                .has_dataflow_children = true;
         }
 
         let mut output_dep_indices: Vec<DataflowDependencyIndex> = Vec::new();
@@ -2931,7 +2939,7 @@ mod tests {
     }
 
     #[test]
-    fn waited_for_leaf_task_is_not_an_output_task() -> anyhow::Result<()> {
+    fn task_that_is_only_waited_for_stays_an_output_task() -> anyhow::Result<()> {
         let int32_type = DataTypeDescriptor::Value(ValueTypeDescriptor::int32());
         let bool_type = DataTypeDescriptor::Value(ValueTypeDescriptor::bool());
         let mut graph = TaskGraph::default();
@@ -2949,13 +2957,42 @@ mod tests {
         let first_task = graph
             .get_task(first_task_idx)
             .expect("first task should exist");
-        assert!(!first_task.is_output_task());
+        assert!(first_task.is_output_task());
         let second_task = graph
             .get_task(second_task_idx)
             .expect("second task should exist");
+        let mut expected_output_indices = first_task.get_output_dep_indices().clone();
+        expected_output_indices.extend(second_task.get_output_dep_indices());
         assert_eq!(
             graph.get_task_graph_output_indices(),
-            second_task.get_output_dep_indices().clone()
+            expected_output_indices
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn task_with_dataflow_and_control_flow_children_is_not_an_output_task() -> anyhow::Result<()> {
+        let bool_type = DataTypeDescriptor::Value(ValueTypeDescriptor::bool());
+        let mut graph = build_dataflow_chain_graph();
+        let waiting_task_idx = graph.insert_task(TaskDescriptor {
+            outputs: vec![bool_type],
+            wait_for: vec![0],
+            ..new_task_descriptor("fn_3")
+        })?;
+
+        let first_task = graph.get_task(0).expect("task 0 should exist");
+        assert_eq!(first_task.get_child_indices(), &[1, waiting_task_idx]);
+        assert!(!first_task.is_output_task());
+        let second_task = graph.get_task(1).expect("task 1 should exist");
+        assert!(second_task.is_output_task());
+        let waiting_task = graph
+            .get_task(waiting_task_idx)
+            .expect("waiting task should exist");
+        let mut expected_output_indices = second_task.get_output_dep_indices().clone();
+        expected_output_indices.extend(waiting_task.get_output_dep_indices());
+        assert_eq!(
+            graph.get_task_graph_output_indices(),
+            expected_output_indices
         );
         Ok(())
     }

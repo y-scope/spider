@@ -22,9 +22,10 @@ Tasks are classified based on their position in the graph:
 * Input task: A task whose inputs are all job inputs. Every entry task is an input task. An input
   task may still have parent tasks through [control-flow dependencies](#control-flow-dependencies),
   in which case it isn't an entry task.
-* Output task: A task with no child tasks of either kind of dependency. It represents a terminal
-  point in the execution, and its outputs are the job outputs.
-* Intermediate task: A task that has both parent and child tasks.
+* Output task: A task whose outputs aren't consumed by any other task, i.e., a task with no
+  data-flow child tasks. Its outputs are job outputs. An output task may still have child tasks
+  through [control-flow dependencies](#control-flow-dependencies).
+* Intermediate task: A task that is neither an input task nor an output task.
 
 ### Task inputs
 
@@ -115,7 +116,8 @@ without passing any data between them:
 * Each entry must reference a task inserted before the task. This keeps the task graph acyclic.
 * Entries may repeat, and may reference tasks that are already data-flow parents of the task.
 * Each parent is recorded once, whether it's a data-flow parent, a control-flow parent, or both.
-* A task with a control-flow child isn't an output task, so its outputs are no longer job outputs.
+* A control-flow child doesn't consume any output of its parent, so a task that other tasks only
+  wait for is still an output task, and its outputs are still job outputs.
 
 ### Execution implication
 
