@@ -810,20 +810,29 @@ impl TaskGraph {
             });
         }
 
-        let mut indices: Vec<TaskIndex> = input_sources
+        let mut tagged_parent_indices: Vec<(TaskIndex, ParentSource)> = input_sources
             .unwrap_or_default()
             .iter()
-            .map(|input_source| input_source.task_idx)
+            .map(|input_source| (input_source.task_idx, ParentSource::InputSource))
+            .chain(
+                wait_for
+                    .into_iter()
+                    .map(|task_idx| (task_idx, ParentSource::WaitFor)),
+            )
             .collect();
-        indices.sort_unstable();
-        indices.dedup();
-        let num_dataflow_parents = indices.len();
-        indices.extend(wait_for);
-        indices.sort_unstable();
-        indices.dedup();
+        // Sort by the whole tuple rather than by the task index alone, so that a task's data-flow
+        // entry precedes its `wait_for` entries and is the one kept by `dedup_by_key`.
+        tagged_parent_indices.sort_unstable();
+        tagged_parent_indices.dedup_by_key(|(task_idx, _)| *task_idx);
+        let has_control_only_parents = tagged_parent_indices
+            .iter()
+            .any(|(_, parent_source)| *parent_source == ParentSource::WaitFor);
         Ok(ParentIndices {
-            has_control_only_parents: indices.len() > num_dataflow_parents,
-            indices,
+            indices: tagged_parent_indices
+                .into_iter()
+                .map(|(task_idx, _)| task_idx)
+                .collect(),
+            has_control_only_parents,
         })
     }
 
@@ -1081,6 +1090,16 @@ static TASK_GRAPH_SCHEMA_COMPATIBLE_VERSION_REQUIREMENT: std::sync::LazyLock<Ver
 struct ParentIndices {
     indices: Vec<TaskIndex>,
     has_control_only_parents: bool,
+}
+
+/// The source that references a parent task of a task to be inserted into a task graph.
+///
+/// The variants are declared in sort order, so that an entry from the task's input sources sorts
+/// before a `wait_for` entry of the same parent task.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ParentSource {
+    InputSource,
+    WaitFor,
 }
 
 /// Fields of a serializable task graph.
