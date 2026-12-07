@@ -244,23 +244,23 @@ impl Task {
     }
 
     #[must_use]
-    pub const fn get_parent_indices(&self) -> &Vec<TaskIndex> {
-        &self.parent_indices
+    pub const fn get_parent_indices(&self) -> &[TaskIndex] {
+        self.parent_indices.as_slice()
     }
 
     #[must_use]
-    pub const fn get_child_indices(&self) -> &Vec<TaskIndex> {
-        &self.child_indices
+    pub const fn get_child_indices(&self) -> &[TaskIndex] {
+        self.child_indices.as_slice()
     }
 
     #[must_use]
-    pub const fn get_input_dep_indices(&self) -> &Vec<DataflowDependencyIndex> {
-        &self.input_dep_indices
+    pub const fn get_input_dep_indices(&self) -> &[DataflowDependencyIndex] {
+        self.input_dep_indices.as_slice()
     }
 
     #[must_use]
-    pub const fn get_output_dep_indices(&self) -> &Vec<DataflowDependencyIndex> {
-        &self.output_dep_indices
+    pub const fn get_output_dep_indices(&self) -> &[DataflowDependencyIndex] {
+        self.output_dep_indices.as_slice()
     }
 
     #[must_use]
@@ -2929,7 +2929,7 @@ mod tests {
             .get_task(first_task_idx)
             .expect("first task should exist");
         assert_eq!(first_task.get_child_indices(), &[second_task_idx]);
-        let mut expected_input_indices = first_task.get_input_dep_indices().clone();
+        let mut expected_input_indices = first_task.get_input_dep_indices().to_vec();
         expected_input_indices.extend(second_task.get_input_dep_indices());
         assert_eq!(graph.get_task_graph_input_indices(), expected_input_indices);
         for input_dep_idx in second_task.get_input_dep_indices() {
@@ -2961,7 +2961,7 @@ mod tests {
         let second_task = graph
             .get_task(second_task_idx)
             .expect("second task should exist");
-        let mut expected_output_indices = first_task.get_output_dep_indices().clone();
+        let mut expected_output_indices = first_task.get_output_dep_indices().to_vec();
         expected_output_indices.extend(second_task.get_output_dep_indices());
         assert_eq!(
             graph.get_task_graph_output_indices(),
@@ -2988,7 +2988,7 @@ mod tests {
         let waiting_task = graph
             .get_task(waiting_task_idx)
             .expect("waiting task should exist");
-        let mut expected_output_indices = second_task.get_output_dep_indices().clone();
+        let mut expected_output_indices = second_task.get_output_dep_indices().to_vec();
         expected_output_indices.extend(waiting_task.get_output_dep_indices());
         assert_eq!(
             graph.get_task_graph_output_indices(),
