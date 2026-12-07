@@ -194,6 +194,7 @@ pub struct Task {
     execution_policy: ExecutionPolicy,
     has_only_job_inputs: bool,
     parent_indices: Vec<TaskIndex>,
+    has_control_only_parents: bool,
     child_indices: Vec<TaskIndex>,
     input_dep_indices: Vec<DataflowDependencyIndex>,
     output_dep_indices: Vec<DataflowDependencyIndex>,
@@ -278,14 +279,15 @@ impl Task {
         has_only_job_inputs: bool,
         input_dep_indices: Vec<DataflowDependencyIndex>,
         output_dep_indices: Vec<DataflowDependencyIndex>,
-        parent_indices: Vec<TaskIndex>,
+        parent_indices: ParentIndices,
     ) -> Self {
         Self {
             idx,
             tdl_context,
             execution_policy: execution_policy.unwrap_or_default(),
             has_only_job_inputs,
-            parent_indices,
+            parent_indices: parent_indices.indices,
+            has_control_only_parents: parent_indices.has_control_only_parents,
             child_indices: Vec::new(),
             input_dep_indices,
             output_dep_indices,
@@ -309,6 +311,9 @@ impl Task {
     /// The indices of the parent tasks not referenced by `input_sources`, sorted in ascending order
     /// without duplicates.
     fn compute_wait_for(&self, input_sources: Option<&[TaskInputOutputIndex]>) -> Vec<TaskIndex> {
+        if !self.has_control_only_parents {
+            return Vec::new();
+        }
         let Some(input_sources) = input_sources else {
             return self.parent_indices.clone();
         };
@@ -321,10 +326,6 @@ impl Task {
 
         // `parent_indices` is sorted without duplicates and contains every data-flow parent, as
         // computed by `TaskGraph::validate_and_compute_parent_indices`.
-        if dataflow_parent_indices.len() == self.parent_indices.len() {
-            return Vec::new();
-        }
-
         let mut dataflow_parent_idx_iter = dataflow_parent_indices.into_iter().peekable();
         self.parent_indices
             .iter()
@@ -646,7 +647,7 @@ impl TaskGraph {
             }
             None => self.create_job_inputs(task_idx, inputs),
         };
-        for parent_idx in &parent_indices {
+        for parent_idx in &parent_indices.indices {
             self.tasks
                 .get_mut(*parent_idx)
                 .expect("parent indices should be validated in the previous step")
@@ -767,12 +768,11 @@ impl TaskGraph {
     /// Validates the control-flow dependencies of the task to be inserted, and computes its parent
     /// tasks.
     ///
-    /// The parent tasks are the tasks referenced by `input_sources` and the tasks in `wait_for`,
-    /// sorted in ascending order without duplicates.
+    /// The parent tasks are the tasks referenced by `input_sources` and the tasks in `wait_for`.
     ///
     /// # Returns
     ///
-    /// A vector of parent task indices on success.
+    /// The parent task indices on success.
     ///
     /// # Errors
     ///
@@ -784,7 +784,7 @@ impl TaskGraph {
         &self,
         input_sources: Option<&[TaskInputOutputIndex]>,
         wait_for: Vec<TaskIndex>,
-    ) -> Result<Vec<TaskIndex>, Error> {
+    ) -> Result<ParentIndices, Error> {
         let num_tasks = self.get_num_tasks();
         if let Some((position, task_idx)) = wait_for
             .iter()
@@ -797,16 +797,21 @@ impl TaskGraph {
             });
         }
 
-        let mut parent_indices = wait_for;
-        parent_indices.extend(
-            input_sources
-                .unwrap_or_default()
-                .iter()
-                .map(|input_source| input_source.task_idx),
-        );
-        parent_indices.sort_unstable();
-        parent_indices.dedup();
-        Ok(parent_indices)
+        let mut indices: Vec<TaskIndex> = input_sources
+            .unwrap_or_default()
+            .iter()
+            .map(|input_source| input_source.task_idx)
+            .collect();
+        indices.sort_unstable();
+        indices.dedup();
+        let num_dataflow_parents = indices.len();
+        indices.extend(wait_for);
+        indices.sort_unstable();
+        indices.dedup();
+        Ok(ParentIndices {
+            has_control_only_parents: indices.len() > num_dataflow_parents,
+            indices,
+        })
     }
 
     /// Adds each input of the task to be inserted as a destination of the data-flow dependency at
@@ -1055,6 +1060,15 @@ static TASK_GRAPH_SCHEMA_COMPATIBLE_VERSION_REQUIREMENT: std::sync::LazyLock<Ver
         VersionReq::parse(TASK_GRAPH_SCHEMA_COMPATIBLE_VERSION)
             .expect("`TASK_GRAPH_SCHEMA_COMPATIBLE_VERSION` must be a valid semver requirement")
     });
+
+/// The parent tasks of a task to be inserted into a task graph.
+///
+/// * `indices` - The parent task indices, sorted in ascending order without duplicates.
+/// * `has_control_only_parents` - Whether any parent task isn't referenced by the task's inputs.
+struct ParentIndices {
+    indices: Vec<TaskIndex>,
+    has_control_only_parents: bool,
+}
 
 /// Fields of a serializable task graph.
 #[derive(Deserialize, EnumIter, EnumCount, AsRefStr)]
@@ -2848,6 +2862,7 @@ mod tests {
 
         let task = graph.get_task(task_idx).expect("task should exist");
         assert_eq!(task.get_parent_indices(), &[1]);
+        assert!(!task.has_control_only_parents);
         let parent = graph.get_task(1).expect("parent task should exist");
         assert_eq!(parent.get_child_indices(), &[task_idx]);
         Ok(())
@@ -2864,6 +2879,7 @@ mod tests {
 
         let task = graph.get_task(task_idx).expect("task should exist");
         assert_eq!(task.get_parent_indices(), &[0, 1]);
+        assert!(task.has_control_only_parents);
         let first_parent = graph.get_task(0).expect("task 0 should exist");
         assert_eq!(first_parent.get_child_indices(), &[1, task_idx]);
         let second_parent = graph.get_task(1).expect("task 1 should exist");
