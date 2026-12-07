@@ -13,6 +13,7 @@ pub use protocol::InternalJobOrchestration;
 pub use protocol::JobLineage;
 pub use protocol::JobStateUpdate;
 pub use protocol::RecoverableJobContext;
+pub use protocol::RecoverableJobParts;
 pub use protocol::RecoverableJobState;
 pub use protocol::ResourceGroupManagement;
 pub use protocol::SchedulerRegistrationManagement;

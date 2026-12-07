@@ -164,11 +164,20 @@ impl TestEnv {
     /// # Returns
     ///
     /// The restarted environment.
+    pub async fn restart(self) -> Self {
+        self.stop().await.start(TestHooks::default()).await
+    }
+
+    /// Releases the hooks and stops the runtime.
+    ///
+    /// # Returns
+    ///
+    /// The environment without a runtime, on the same database.
     ///
     /// # Panics
     ///
-    /// Panics if the runtime fails to stop cleanly, or forwards [`Self::start_runtime`]'s panics.
-    pub async fn restart(self) -> Self {
+    /// Panics if the runtime fails to stop cleanly.
+    pub async fn stop(self) -> StoppedEnv {
         let Self {
             isolated_test_db,
             config,
@@ -185,15 +194,9 @@ impl TestEnv {
             .stop()
             .await
             .expect("the runtime should stop cleanly");
-        let hooks = TestHooks::default();
-        let runtime = Self::start_runtime(&config, hooks.clone()).await;
-        let service = runtime.get_service_state();
-        Self {
+        StoppedEnv {
             isolated_test_db,
             config,
-            runtime,
-            service,
-            hooks,
             pool,
             resource_group_id,
             execution_manager_id,
@@ -450,6 +453,29 @@ impl TestEnv {
         let service = self.service.clone();
         async move {
             bounded_rpc(service.succeed_commit_task_instance(
+                service.session_id(),
+                job_id,
+                task_instance_id,
+            ))
+            .await
+        }
+    }
+
+    /// # Returns
+    ///
+    /// A future that reports the success of the instance `task_instance_id` of `job_id`'s cleanup
+    /// task. The future:
+    ///
+    /// * Resolves to [`ServiceState::succeed_cleanup_task_instance`]'s return values.
+    /// * Panics if the report isn't answered within [`RPC_TIMEOUT`].
+    pub fn cleanup_success(
+        &self,
+        job_id: JobId,
+        task_instance_id: TaskInstanceId,
+    ) -> impl Future<Output = JobResult> + Send + use<> {
+        let service = self.service.clone();
+        async move {
+            bounded_rpc(service.succeed_cleanup_task_instance(
                 service.session_id(),
                 job_id,
                 task_instance_id,
@@ -912,25 +938,14 @@ impl TestEnv {
     ///
     /// Panics if the query fails.
     pub async fn child_rows(&self, parent_id: JobId) -> Vec<ChildRow> {
-        sqlx::query_as::<_, (JobId, Option<JobId>, Option<JobId>, JobState, Vec<u8>)>(
-            "SELECT `id`, `parent_id`, `root_id`, `state`, `compressed_serialized_task_graph` \
-             FROM `jobs` WHERE `parent_id` = ? ORDER BY `id`;",
+        sqlx::query_as::<_, ChildRow>(
+            "SELECT `id`, `parent_id`, `root_id`, `depth`, `state`, \
+             `compressed_serialized_task_graph` FROM `jobs` WHERE `parent_id` = ? ORDER BY `id`;",
         )
         .bind(parent_id)
         .fetch_all(&self.pool)
         .await
         .expect("the child row query should succeed")
-        .into_iter()
-        .map(
-            |(id, parent_id, root_id, state, compressed_serialized_task_graph)| ChildRow {
-                id,
-                parent_id,
-                root_id,
-                state,
-                compressed_serialized_task_graph,
-            },
-        )
-        .collect()
     }
 
     /// # Returns
@@ -1086,29 +1101,6 @@ impl TestEnv {
 
     /// # Returns
     ///
-    /// A future that reports the success of the instance `task_instance_id` of `job_id`'s cleanup
-    /// task. The future:
-    ///
-    /// * Resolves to [`ServiceState::succeed_cleanup_task_instance`]'s return values.
-    /// * Panics if the report isn't answered within [`RPC_TIMEOUT`].
-    fn cleanup_success(
-        &self,
-        job_id: JobId,
-        task_instance_id: TaskInstanceId,
-    ) -> impl Future<Output = JobResult> + Send + use<> {
-        let service = self.service.clone();
-        async move {
-            bounded_rpc(service.succeed_cleanup_task_instance(
-                service.session_id(),
-                job_id,
-                task_instance_id,
-            ))
-            .await
-        }
-    }
-
-    /// # Returns
-    ///
     /// The states of the rows of the tree rooted at `root_id` in the database, by job.
     async fn tree_rows(&self, root_id: JobId) -> HashMap<JobId, JobState> {
         tree_rows(&self.pool, root_id).await
@@ -1177,12 +1169,45 @@ impl TestEnv {
     }
 }
 
+/// A [`TestEnv`] whose runtime is stopped, so that a test can change rows that no runtime caches.
+pub struct StoppedEnv {
+    pub isolated_test_db: IsolatedTestDb,
+    pub config: RuntimeConfig,
+    pub pool: MySqlPool,
+    pub resource_group_id: ResourceGroupId,
+    pub execution_manager_id: ExecutionManagerId,
+}
+
+impl StoppedEnv {
+    /// Starts a runtime with `hooks` on the database, then resends the ready tasks, as a start of
+    /// the storage binary does.
+    ///
+    /// # Returns
+    ///
+    /// The started environment.
+    pub async fn start(self, hooks: TestHooks) -> TestEnv {
+        let runtime = TestEnv::start_runtime(&self.config, hooks.clone()).await;
+        let service = runtime.get_service_state();
+        TestEnv {
+            isolated_test_db: self.isolated_test_db,
+            config: self.config,
+            runtime,
+            service,
+            hooks,
+            pool: self.pool,
+            resource_group_id: self.resource_group_id,
+            execution_manager_id: self.execution_manager_id,
+        }
+    }
+}
+
 /// A row of the `jobs` table that has a parent.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct ChildRow {
     pub id: JobId,
     pub parent_id: Option<JobId>,
     pub root_id: Option<JobId>,
+    pub depth: u32,
     pub state: JobState,
     pub compressed_serialized_task_graph: Vec<u8>,
 }

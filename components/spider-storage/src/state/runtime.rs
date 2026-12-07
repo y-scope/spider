@@ -7,9 +7,6 @@ use tokio_util::task::TaskTracker;
 
 use crate::cache::error::CacheError;
 use crate::cache::error::InternalError;
-use crate::cache::job::SharedJobControlBlock;
-use crate::cache::tree::EventReceivers;
-use crate::cache::tree::TreeControlBlock;
 use crate::config::DatabaseConfig;
 use crate::db::DbStorage;
 use crate::db::MariaDbStorageConnector;
@@ -23,6 +20,7 @@ use crate::state::ServiceState;
 use crate::state::ServiceStateParams;
 use crate::state::StorageServerError;
 use crate::state::create_job_cache_gc;
+use crate::state::recovery::recover_trees;
 use crate::task_instance_pool::TaskInstancePoolConfig;
 use crate::task_instance_pool::TaskInstancePoolConnector;
 use crate::task_instance_pool::TaskInstancePoolHandle;
@@ -192,7 +190,7 @@ pub async fn create_runtime(
 ///
 /// * [`MariaDbStorageConnector::connect`]'s errors.
 /// * [`recover_trees`]'s errors.
-/// * [`ServiceState::insert_tree`]'s errors.
+/// * [`ServiceState::recover`]'s errors.
 /// * [`create_task_instance_pool`]'s errors, as [`CacheError`].
 /// * [`create_job_cache_gc`]'s errors, as [`CacheError`].
 pub async fn create_runtime_with_hooks(
@@ -214,14 +212,6 @@ pub async fn create_runtime_with_hooks(
     )
     .map_err(CacheError::from)?;
 
-    let recovered_trees = recover_trees(
-        &db,
-        &shutdown_handle,
-        inbound_queue_sender.clone(),
-        task_instance_pool_connector.clone(),
-        &hooks,
-    )
-    .await?;
     let job_cache = JobCache::new();
     let (job_cache_gc_handle, job_cache_gc_join_handle) = create_job_cache_gc(
         job_cache.clone(),
@@ -229,20 +219,29 @@ pub async fn create_runtime_with_hooks(
         &config.job_cache_gc,
     )
     .map_err(CacheError::from)?;
-    let service_state = ServiceState::new(ServiceStateParams {
-        db,
-        session_id,
-        job_cache,
-        inbound_queue_sender,
-        inbound_queue_receiver,
-        task_instance_pool_connector,
-        job_cache_gc_handle,
-        shutdown_handle: shutdown_handle.clone(),
-        hooks,
-    });
-    for (root, receivers) in recovered_trees {
-        service_state.insert_tree(root, receivers).await?;
-    }
+    let recovered_trees = recover_trees(
+        &db,
+        &shutdown_handle,
+        &inbound_queue_sender,
+        &task_instance_pool_connector,
+        &hooks,
+    )
+    .await?;
+    let service_state = ServiceState::recover(
+        ServiceStateParams {
+            db,
+            session_id,
+            job_cache,
+            inbound_queue_sender,
+            inbound_queue_receiver,
+            task_instance_pool_connector,
+            job_cache_gc_handle,
+            shutdown_handle: shutdown_handle.clone(),
+            hooks,
+        },
+        recovered_trees,
+    )
+    .await?;
 
     Ok(Runtime {
         task_tracker: service_state.task_tracker().clone(),
@@ -255,67 +254,6 @@ pub async fn create_runtime_with_hooks(
 }
 
 const STOP_BACKGROUND_TASKS_TIMEOUT_SEC: u64 = 30;
-
-/// Recovers every recoverable root job from the database as the root of its own one-job tree, with
-/// `hooks` as their test hooks.
-///
-/// A recoverable child job fails the recovery.
-///
-/// # Type Parameters
-///
-/// * `InboundQueueSenderType` - The inbound queue sender type.
-/// * `DbConnectorType` - The database connector type.
-/// * `TaskInstancePoolConnectorType` - The task instance pool connector type.
-///
-/// # Returns
-///
-/// Each recovered job's control block, paired with its tree's event receivers, on success.
-///
-/// # Errors
-///
-/// ## Forwarded from calls
-///
-/// * [`DbStorage::get_recoverable_jobs`]'s errors.
-/// * [`SharedJobControlBlock::recover`]'s errors.
-async fn recover_trees<
-    InboundQueueSenderType: InboundQueueSender,
-    DbConnectorType: DbStorage,
-    TaskInstancePoolConnectorType: TaskInstancePoolConnector,
->(
-    db: &DbConnectorType,
-    shutdown_handle: &ShutdownHandle,
-    inbound_queue_sender: InboundQueueSenderType,
-    task_instance_pool_connector: TaskInstancePoolConnectorType,
-    hooks: &TestHooks,
-) -> Result<
-    Vec<(
-        SharedJobControlBlock<InboundQueueSenderType, TaskInstancePoolConnectorType>,
-        EventReceivers,
-    )>,
-    StorageServerError,
-> {
-    let mut recovered_trees = Vec::new();
-    for recoverable_job in db.get_recoverable_jobs().await? {
-        let id = recoverable_job.id();
-        let state = recoverable_job.state().job_state();
-        let (tree, receivers) = TreeControlBlock::new(shutdown_handle.clone());
-        let jcb = SharedJobControlBlock::recover(
-            recoverable_job,
-            inbound_queue_sender.clone(),
-            task_instance_pool_connector.clone(),
-            hooks.clone(),
-            tree,
-        )
-        .await?;
-        recovered_trees.push((jcb, receivers));
-        tracing::info!(
-            job_id = ? id,
-            job_state = ? state,
-            "Job recovered.",
-        );
-    }
-    Ok(recovered_trees)
-}
 
 #[cfg(test)]
 mod tests {
