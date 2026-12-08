@@ -55,17 +55,27 @@ spec:
           {{- end }}
           readinessProbe:
             {{- include "spider.readinessProbeTimings" . | nindent 12 }}
-            exec: &health-check
-              command: [
-                "mysqladmin", "ping",
-                "--host=127.0.0.1",
-                "--port=3306",
-                "--user=$(MYSQL_USER)",
-                "--password=$(MYSQL_PASSWORD)"
-              ]
+            exec:
+              command:
+                - "/bin/sh"
+                - "-c"
+                - |-
+                  mysql \
+                    --host=127.0.0.1 \
+                    --port=3306 \
+                    --user="$MYSQL_USER" \
+                    --password="$MYSQL_PASSWORD" \
+                    --database="$MYSQL_DATABASE" \
+                    --execute="SELECT 1"
           livenessProbe:
             {{- include "spider.livenessProbeTimings" . | nindent 12 }}
-            exec: *health-check
+            exec:
+              command: [
+                # Keep liveness independent of application credentials.
+                "mysqladmin", "ping",
+                "--host=127.0.0.1",
+                "--port=3306"
+              ]
       volumes:
         - name: "init-scripts"
           configMap:
