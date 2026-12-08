@@ -73,7 +73,7 @@ services:
         "-u", "${SPIDER_STORAGE_DB_USERNAME:-spider-user}",
         "--password=${SPIDER_STORAGE_DB_PASSWORD:-spider-password}",
         "--database=${SPIDER_DATABASE_NAME:-spider-db}",
-        "-e", "SELECT 1",
+        "--execute=SELECT 1",
       ]
 
   spider-storage:
