@@ -833,5 +833,6 @@ fn create_test_task_descriptor(execution_policy: ExecutionPolicy) -> TaskDescrip
         inputs: vec![bytes_type.clone()],
         outputs: vec![bytes_type],
         input_sources: None,
+        wait_for: Vec::new(),
     }
 }

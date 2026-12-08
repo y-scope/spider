@@ -1289,6 +1289,7 @@ impl JobShape {
                             }]
                         },
                     ),
+                    wait_for: Vec::new(),
                 })
                 .expect("task insertion should succeed");
             if !self.is_chain || task_index == 0 {
@@ -1608,6 +1609,7 @@ pub fn build_chain_task_graph(
                         position: 0,
                     }]
                 }),
+                wait_for: Vec::new(),
             })
             .expect("chain task insertion should succeed");
     }

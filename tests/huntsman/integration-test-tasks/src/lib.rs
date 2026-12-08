@@ -260,6 +260,7 @@ mod task_decl {
                 inputs: vec![integer.clone()],
                 outputs: vec![integer],
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .map_err(|error| TdlError::ExecutionError(error.to_string()))?;
         let mut inputs = TaskGraphInputBuilder::new();
