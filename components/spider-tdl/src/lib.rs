@@ -4,6 +4,8 @@ pub mod register;
 pub mod r#std;
 pub mod task;
 pub mod task_context;
+#[cfg(any(test, feature = "test-utils"))]
+mod test_utils;
 pub mod version;
 
 pub use error::ExecutionSuccessDecodeError;
@@ -16,4 +18,8 @@ pub use task::Task;
 pub use task::TaskHandler;
 pub use task::TaskHandlerImpl;
 pub use task_context::TaskContext;
+#[cfg(any(test, feature = "test-utils"))]
+pub use test_utils::ChildJobSubmissionHandle;
+#[cfg(any(test, feature = "test-utils"))]
+pub use test_utils::TaskContextBuilder;
 pub use version::Version;

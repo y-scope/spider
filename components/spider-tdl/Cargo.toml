@@ -6,6 +6,7 @@ edition = { workspace = true }
 [features]
 default = []
 derive = ["dep:spider-tdl-derive"]
+test-utils = []
 
 [lib]
 name = "spider_tdl"
