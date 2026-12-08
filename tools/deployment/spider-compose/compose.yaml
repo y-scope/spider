@@ -67,12 +67,13 @@ services:
       <<: *healthcheck_defaults
       test: [
         "CMD",
-        "mysqladmin", "ping",
-        "--silent",
+        "mysql",
         "-h", "127.0.0.1",
         "-P", "${SPIDER_DATABASE_PORT:-3306}",
         "-u", "${SPIDER_STORAGE_DB_USERNAME:-spider-user}",
         "--password=${SPIDER_STORAGE_DB_PASSWORD:-spider-password}",
+        "--database=${SPIDER_DATABASE_NAME:-spider-db}",
+        "-e", "SELECT 1",
       ]
 
   spider-storage:
