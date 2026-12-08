@@ -495,3 +495,81 @@ fn test_schema_version_check_priority() {
         }
     }
 }
+
+#[test]
+fn control_flow_dependencies_round_trip_in_normalized_form() -> anyhow::Result<()> {
+    const TASK_GRAPH_WITH_WAIT_FOR_IN_JSON: &str = r#"{
+      "schema_version": "0.1.0",
+      "commit_task": null,
+      "cleanup_task": null,
+      "tasks": [
+        {
+          "tdl_context": {"package": "test_pkg", "task_func": "fn_1"},
+          "inputs": [],
+          "outputs": [{"Value": {"Primitive": {"Int": "Int32"}}}],
+          "input_sources": null
+        },
+        {
+          "tdl_context": {"package": "test_pkg", "task_func": "fn_2"},
+          "inputs": [],
+          "outputs": [],
+          "input_sources": null
+        },
+        {
+          "tdl_context": {"package": "test_pkg", "task_func": "fn_3"},
+          "inputs": [{"Value": {"Primitive": {"Int": "Int32"}}}],
+          "outputs": [],
+          "input_sources": [{"task_idx": 0, "position": 0}],
+          "wait_for": [1, 0, 1]
+        },
+        {
+          "tdl_context": {"package": "test_pkg", "task_func": "fn_4"},
+          "inputs": [{"Value": {"Bytes": {}}}],
+          "outputs": [],
+          "input_sources": null,
+          "wait_for": [2, 2]
+        },
+        {
+          "tdl_context": {"package": "test_pkg", "task_func": "fn_5"},
+          "inputs": [],
+          "outputs": [
+            {"Value": {"Primitive": {"Int": "Int32"}}},
+            {"Value": {"Primitive": {"Int": "Int32"}}}
+          ],
+          "input_sources": null
+        },
+        {
+          "tdl_context": {"package": "test_pkg", "task_func": "fn_6"},
+          "inputs": [
+            {"Value": {"Primitive": {"Int": "Int32"}}},
+            {"Value": {"Primitive": {"Int": "Int32"}}},
+            {"Value": {"Primitive": {"Int": "Int32"}}}
+          ],
+          "outputs": [],
+          "input_sources": [
+            {"task_idx": 4, "position": 1},
+            {"task_idx": 0, "position": 0},
+            {"task_idx": 4, "position": 0}
+          ],
+          "wait_for": [3, 0]
+        }
+      ]
+    }"#;
+
+    let task_graph = TaskGraph::from_json(TASK_GRAPH_WITH_WAIT_FOR_IN_JSON)?;
+    let serialized_task_graph = task_graph.to_json()?;
+
+    let mut expected_serialized_task_graph: serde_json::Value =
+        serde_json::from_str(TASK_GRAPH_WITH_WAIT_FOR_IN_JSON)?;
+    expected_serialized_task_graph["tasks"][2]["wait_for"] = serde_json::json!([1]);
+    expected_serialized_task_graph["tasks"][3]["wait_for"] = serde_json::json!([2]);
+    expected_serialized_task_graph["tasks"][5]["wait_for"] = serde_json::json!([3]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&serialized_task_graph)?,
+        expected_serialized_task_graph
+    );
+
+    let deserialized_task_graph_from_json = TaskGraph::from_json(&serialized_task_graph)?;
+    assert_eq!(task_graph, deserialized_task_graph_from_json);
+    Ok(())
+}

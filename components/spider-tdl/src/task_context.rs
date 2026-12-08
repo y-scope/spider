@@ -334,6 +334,7 @@ mod tests {
                 inputs: vec![DataTypeDescriptor::Value(ValueTypeDescriptor::int32())],
                 outputs: Vec::new(),
                 input_sources: None,
+                wait_for: Vec::new(),
             })
             .expect("child task descriptor must be valid");
         graph

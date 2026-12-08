@@ -135,6 +135,17 @@ impl RecoverableJobContext {
     pub(crate) const fn lineage(&self) -> Option<JobLineage> {
         self.lineage
     }
+
+    /// # Returns
+    ///
+    /// The ID of the root of the job's tree: the lineage's root, or the job's own ID for a root.
+    #[must_use]
+    pub(crate) const fn root_id(&self) -> JobId {
+        match self.lineage {
+            Some(lineage) => lineage.root_id,
+            None => self.id,
+        }
+    }
 }
 
 /// The parts of a [`RecoverableJobContext`].
