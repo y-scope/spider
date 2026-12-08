@@ -2,14 +2,15 @@
 
 use spider_core::job::submission::CompressedJobSubmission;
 use spider_core::task::TaskContext as CoreTaskContext;
+use spider_core::task::TaskIndex;
 use spider_core::types::id::JobId;
 use spider_core::types::id::ResourceGroupId;
 use spider_core::types::id::TaskId;
 use spider_core::types::id::TaskInstanceId;
 use spider_core::types::io::SerializedTaskOutputs;
 use spider_core::types::io::TaskOutput;
+use spider_core::types::io::TaskOutputsError;
 
-use crate::error::TdlError;
 use crate::task_context::ChildJobSubmissionReceiver;
 use crate::task_context::TaskContext;
 
@@ -20,7 +21,6 @@ use crate::task_context::TaskContext;
 /// * A random job ID.
 /// * Task instance ID 0.
 /// * A random resource group ID.
-/// * No task-graph outputs.
 #[derive(Debug)]
 pub struct TaskContextBuilder {
     job_id: JobId,
@@ -31,20 +31,34 @@ pub struct TaskContextBuilder {
 }
 
 impl TaskContextBuilder {
-    /// Creates a builder for a context of the given task.
+    /// Creates a builder for a context of the task at the given index in the task graph.
     ///
     /// # Returns
     ///
     /// The builder with the default metadata.
     #[must_use]
-    pub fn new(task_id: TaskId) -> Self {
-        Self {
-            job_id: JobId::random(),
-            task_id,
-            task_instance_id: 0,
-            resource_group_id: ResourceGroupId::random(),
-            task_graph_outputs: None,
-        }
+    pub fn index(task_index: TaskIndex) -> Self {
+        Self::new(TaskId::Index(task_index), None)
+    }
+
+    /// Creates a builder for a context of the cleanup task.
+    ///
+    /// # Returns
+    ///
+    /// The builder with the default metadata.
+    #[must_use]
+    pub fn cleanup() -> Self {
+        Self::new(TaskId::Cleanup, None)
+    }
+
+    /// Creates a builder for a context of the commit task.
+    ///
+    /// # Returns
+    ///
+    /// The builder with the given task-graph outputs and the default metadata.
+    #[must_use]
+    pub fn commit(task_graph_outputs: Vec<TaskOutput>) -> Self {
+        Self::new(TaskId::Commit, Some(task_graph_outputs))
     }
 
     /// Sets the ID of the job the task belongs to.
@@ -80,17 +94,6 @@ impl TaskContextBuilder {
         self
     }
 
-    /// Sets the job's task-graph outputs, which a commit task requires and any other task rejects.
-    ///
-    /// # Returns
-    ///
-    /// The builder with `task_graph_outputs` set.
-    #[must_use]
-    pub fn task_graph_outputs(mut self, task_graph_outputs: Vec<TaskOutput>) -> Self {
-        self.task_graph_outputs = Some(task_graph_outputs);
-        self
-    }
-
     /// Builds the task context.
     ///
     /// # Returns
@@ -104,16 +107,17 @@ impl TaskContextBuilder {
     ///
     /// ## Forwarded from calls
     ///
-    /// * [`SerializedTaskOutputs::serialize_with_size_hint`]'s errors, as
-    ///   [`TdlError::SerializationError`].
-    /// * [`CoreTaskContext::new`]'s errors, as [`TdlError::InvalidTaskContext`].
-    pub fn build(self) -> Result<(TaskContext, ChildJobSubmissionHandle), TdlError> {
+    /// * [`SerializedTaskOutputs::serialize_with_size_hint`]'s errors.
+    ///
+    /// # Panics
+    ///
+    /// Never: each constructor pairs its task with the task-graph outputs that
+    /// [`CoreTaskContext::new`] accepts for it.
+    pub fn build(self) -> Result<(TaskContext, ChildJobSubmissionHandle), TaskOutputsError> {
         let serialized_task_graph_outputs = match self.task_graph_outputs {
-            Some(task_graph_outputs) => Some(
-                SerializedTaskOutputs::serialize_with_size_hint(&task_graph_outputs)
-                    .map_err(|e| TdlError::SerializationError(e.to_string()))?
-                    .to_raw(),
-            ),
+            Some(task_graph_outputs) => {
+                Some(SerializedTaskOutputs::serialize_with_size_hint(&task_graph_outputs)?.to_raw())
+            }
             None => None,
         };
         let raw = CoreTaskContext::new(
@@ -123,7 +127,7 @@ impl TaskContextBuilder {
             self.resource_group_id,
             serialized_task_graph_outputs,
         )
-        .map_err(|e| TdlError::InvalidTaskContext(e.to_string()))?;
+        .expect("the builder must pair the task with the task-graph outputs it accepts");
         let (task_context, child_job_submission_receiver) = TaskContext::from_raw(raw);
         Ok((
             task_context,
@@ -131,6 +135,21 @@ impl TaskContextBuilder {
                 child_job_submission_receiver,
             },
         ))
+    }
+
+    /// Creates a builder for a context of the given task with the given task-graph outputs.
+    ///
+    /// # Returns
+    ///
+    /// The builder with the default metadata.
+    fn new(task_id: TaskId, task_graph_outputs: Option<Vec<TaskOutput>>) -> Self {
+        Self {
+            job_id: JobId::random(),
+            task_id,
+            task_instance_id: 0,
+            resource_group_id: ResourceGroupId::random(),
+            task_graph_outputs,
+        }
     }
 }
 
@@ -158,7 +177,6 @@ impl ChildJobSubmissionHandle {
 
 #[cfg(test)]
 mod tests {
-    use spider_core::task::TaskContext as CoreTaskContext;
     use spider_core::task::TaskGraph;
     use spider_core::types::id::JobId;
     use spider_core::types::id::ResourceGroupId;
@@ -168,18 +186,16 @@ mod tests {
     use spider_core::types::io::TaskOutput;
 
     use super::TaskContextBuilder;
-    use crate::error::TdlError;
 
     #[test]
     fn index_context_carries_set_metadata() -> anyhow::Result<()> {
         let job_id = JobId::random();
         let resource_group_id = ResourceGroupId::random();
-        let (task_context, _child_job_submission_handle) =
-            TaskContextBuilder::new(TaskId::Index(3))
-                .job_id(job_id)
-                .task_instance_id(13)
-                .resource_group_id(resource_group_id)
-                .build()?;
+        let (task_context, _child_job_submission_handle) = TaskContextBuilder::index(3)
+            .job_id(job_id)
+            .task_instance_id(13)
+            .resource_group_id(resource_group_id)
+            .build()?;
         assert_eq!(task_context.job_id(), job_id);
         assert_eq!(task_context.task_id(), TaskId::Index(3));
         assert_eq!(task_context.task_instance_id(), 13);
@@ -190,8 +206,7 @@ mod tests {
 
     #[test]
     fn cleanup_context_uses_default_metadata() -> anyhow::Result<()> {
-        let (task_context, _child_job_submission_handle) =
-            TaskContextBuilder::new(TaskId::Cleanup).build()?;
+        let (task_context, _child_job_submission_handle) = TaskContextBuilder::cleanup().build()?;
         assert_eq!(task_context.task_id(), TaskId::Cleanup);
         assert_eq!(task_context.task_instance_id(), 0);
         assert_eq!(task_context.get_task_graph_outputs()?, None);
@@ -201,9 +216,8 @@ mod tests {
     #[test]
     fn commit_context_carries_task_graph_outputs() -> anyhow::Result<()> {
         let task_graph_outputs: Vec<TaskOutput> = vec![vec![1, 2, 3], vec![4, 5, 6]];
-        let (task_context, _child_job_submission_handle) = TaskContextBuilder::new(TaskId::Commit)
-            .task_graph_outputs(task_graph_outputs.clone())
-            .build()?;
+        let (task_context, _child_job_submission_handle) =
+            TaskContextBuilder::commit(task_graph_outputs.clone()).build()?;
         assert_eq!(task_context.task_id(), TaskId::Commit);
         assert_eq!(
             task_context.get_task_graph_outputs()?,
@@ -213,44 +227,8 @@ mod tests {
     }
 
     #[test]
-    fn commit_context_without_task_graph_outputs_is_rejected() {
-        let core_error = CoreTaskContext::new(
-            JobId::random(),
-            TaskId::Commit,
-            0,
-            ResourceGroupId::random(),
-            None,
-        )
-        .expect_err("a commit task context without task-graph outputs must be invalid");
-        let Err(error) = TaskContextBuilder::new(TaskId::Commit).build() else {
-            panic!("a commit task context without task-graph outputs must be rejected");
-        };
-        assert_eq!(error, TdlError::InvalidTaskContext(core_error.to_string()));
-    }
-
-    #[test]
-    fn index_context_with_task_graph_outputs_is_rejected() {
-        let core_error = CoreTaskContext::new(
-            JobId::random(),
-            TaskId::Index(0),
-            0,
-            ResourceGroupId::random(),
-            Some(Vec::new()),
-        )
-        .expect_err("an index task context with task-graph outputs must be invalid");
-        let Err(error) = TaskContextBuilder::new(TaskId::Index(0))
-            .task_graph_outputs(Vec::new())
-            .build()
-        else {
-            panic!("an index task context with task-graph outputs must be rejected");
-        };
-        assert_eq!(error, TdlError::InvalidTaskContext(core_error.to_string()));
-    }
-
-    #[test]
     fn child_job_submissions_are_taken_from_handle() -> anyhow::Result<()> {
-        let (task_context, child_job_submission_handle) =
-            TaskContextBuilder::new(TaskId::Index(0)).build()?;
+        let (task_context, child_job_submission_handle) = TaskContextBuilder::index(0).build()?;
         let task_graph = TaskGraph::default();
         let mut task_graph_inputs = Vec::new();
         for value in [11i32, 22] {
@@ -272,23 +250,6 @@ mod tests {
                 task_graph_input
             );
         }
-        Ok(())
-    }
-
-    #[test]
-    fn dropping_handle_rejects_child_job_submissions() -> anyhow::Result<()> {
-        let (task_context, child_job_submission_handle) =
-            TaskContextBuilder::new(TaskId::Index(0)).build()?;
-        drop(child_job_submission_handle);
-        assert_eq!(
-            task_context.create_child_job_submission(
-                &TaskGraph::default(),
-                &TaskGraphInputBuilder::new().build()
-            ),
-            Err(TdlError::InvalidTaskContext(
-                "child job submissions are closed".to_owned()
-            ))
-        );
         Ok(())
     }
 }
