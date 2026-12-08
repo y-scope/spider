@@ -57,7 +57,7 @@ spec:
             {{- include "spider.readinessProbeTimings" . | nindent 12 }}
             exec:
               command:
-                # Exec probes expand only literal env values. Read the credentials through the shell.
+                # Read the credentials through the shell.
                 - "/bin/sh"
                 - "-c"
                 - |-
