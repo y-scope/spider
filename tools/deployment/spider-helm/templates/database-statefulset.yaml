@@ -57,7 +57,6 @@ spec:
             {{- include "spider.readinessProbeTimings" . | nindent 12 }}
             exec:
               command:
-                # Read the credentials through the shell.
                 - "/bin/sh"
                 - "-c"
                 - |-
