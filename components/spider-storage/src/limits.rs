@@ -24,6 +24,7 @@
 //!     crate::cache::error::InternalError::ChildrenOverJobLimits
 
 pub use spider_core::job::submission::MAX_CHILDREN_PER_JOB;
+pub use spider_core::job::submission::MAX_DEPTH;
 pub use spider_core::job::submission::MAX_JOB_CHILDREN_SIZE;
 pub use spider_core::job::submission::MAX_TASK_CHILDREN_SIZE;
 use spider_proto_rust::storage::MAX_TASK_INSTANCE_MESSAGE_SIZE;
@@ -42,9 +43,6 @@ pub const MAX_ROUND_PAYLOAD: u64 = 16 * 1024 * 1024;
 /// The maximum number of characters of a terminal failure's message that the failed job stores. A
 /// longer message is cut to this many characters.
 pub const MAX_ERROR_MESSAGE_CHARS: usize = 64 * 1024;
-
-/// The maximum depth of a job in its tree. A root is at depth 0.
-pub const MAX_DEPTH: u32 = 8;
 
 /// The maximum number of characters of the failure message stored for each ancestor that a failure
 /// fails, which names the failed job and repeats its message. A longer message is cut to this many
