@@ -14,6 +14,9 @@ pub const MAX_JOB_CHILDREN_SIZE: u64 = 16 * 1024 * 1024;
 /// The maximum compressed size of child job submissions from one task.
 pub const MAX_TASK_CHILDREN_SIZE: u64 = 16 * 1024 * 1024;
 
+/// The maximum depth of a job in its tree. A root is at depth 0.
+pub const MAX_DEPTH: u32 = 8;
+
 /// A job submission as submitted: its zstd-compressed serialized task graph and its zstd-compressed
 /// serialized job inputs, not validated yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
