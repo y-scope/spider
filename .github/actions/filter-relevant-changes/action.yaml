@@ -55,5 +55,6 @@ runs:
             - *_rust_common
             - "examples/huntsman/nn/**"
             - "tests/huntsman/e2e/**"
+            - "tests/huntsman/e2e-tasks/**"
             - "tools/deployment/spider-compose/**"
             - "tools/docker/**"

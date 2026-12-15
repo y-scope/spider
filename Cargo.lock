@@ -457,14 +457,34 @@ name = "e2e"
 version = "0.1.0-dev"
 dependencies = [
  "anyhow",
+ "e2e-tasks",
+ "futures-util",
  "huntsman-nn-core",
+ "non-empty-string",
  "rand 0.9.5",
  "rmp-serde",
  "serde",
  "spider-client",
  "spider-core",
+ "sqlx",
  "tokio",
  "tonic",
+]
+
+[[package]]
+name = "e2e-tasks"
+version = "0.1.0-dev"
+dependencies = [
+ "anyhow",
+ "const_format",
+ "non-empty-string",
+ "rmp-serde",
+ "serde",
+ "spider-core",
+ "spider-derive",
+ "spider-tdl",
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]

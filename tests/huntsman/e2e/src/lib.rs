@@ -2,6 +2,7 @@
 
 pub mod nn;
 pub mod payload_serde;
+pub mod sink;
 pub mod test_driver;
 mod types;
 
