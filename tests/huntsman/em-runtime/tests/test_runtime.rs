@@ -148,7 +148,7 @@ async fn create_registers_and_starts_heartbeats() -> anyhow::Result<()> {
     let storage = MockStorage::new();
     let liveness = MockLiveness::new();
 
-    let (_runtime, token) = Runtime::create(
+    let (_runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness.clone()),
@@ -171,7 +171,7 @@ async fn create_registers_and_starts_heartbeats() -> anyhow::Result<()> {
         liveness.heartbeat_count()
     );
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     Ok(())
 }
 
@@ -195,7 +195,7 @@ async fn registers_resource_group_and_polls_with_internal_id() -> anyhow::Result
         ..runtime_config(HEARTBEAT_INTERVAL)
     };
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage,
         Arc::new(liveness.clone()),
@@ -222,7 +222,7 @@ async fn registers_resource_group_and_polls_with_internal_id() -> anyhow::Result
         vec![Some(resource_group_id)]
     );
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     tokio::time::timeout(BOUNDED_WAIT, join)
         .await
         .context("run did not return within bounded time")?
@@ -274,12 +274,32 @@ async fn create_propagates_pool_init_error() {
 
 #[tokio::test]
 #[ignore = "requires `integration-test-tasks` cdylib and `spider-task-executor` binary"]
+async fn marked_dead_heartbeat_requests_fatal_shutdown() -> anyhow::Result<()> {
+    let liveness = MockLiveness::new();
+    liveness.push_heartbeat_response(Err(LivenessResponseError::MarkedDead));
+    let (runtime, shutdown_handle) = Runtime::create(
+        MockScheduler::new(),
+        MockStorage::new(),
+        Arc::new(liveness),
+        runtime_config(HEARTBEAT_INTERVAL),
+    )
+    .await?;
+
+    tokio::time::timeout(BOUNDED_WAIT, runtime.run())
+        .await
+        .context("run did not return after being marked dead")??;
+    assert!(shutdown_handle.is_fatal());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires `integration-test-tasks` cdylib and `spider-task-executor` binary"]
 async fn external_cancellation_returns_ok() -> anyhow::Result<()> {
     let scheduler = MockScheduler::new();
     let storage = MockStorage::new();
     let liveness = MockLiveness::new();
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage,
         Arc::new(liveness.clone()),
@@ -293,12 +313,13 @@ async fn external_cancellation_returns_ok() -> anyhow::Result<()> {
     assert!(wait_until(|| scheduler.call_count() > 0, BOUNDED_WAIT).await);
     assert_eq!(scheduler.resource_group_ids(), vec![None]);
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     let result = tokio::time::timeout(BOUNDED_WAIT, join)
         .await
         .context("run did not return within bounded time")?
         .context("run task panicked")?;
     assert!(matches!(result, Ok(())), "expected Ok(()), got {result:?}");
+    assert!(!shutdown_handle.is_fatal());
     Ok(())
 }
 
@@ -319,7 +340,7 @@ async fn scheduler_error_is_retried() -> anyhow::Result<()> {
         "test drop".to_owned(),
     )));
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -335,7 +356,7 @@ async fn scheduler_error_is_retried() -> anyhow::Result<()> {
         "expected the loop to retry past the scheduler error and register the next assignment"
     );
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     assert_eq!(scheduler.outstanding(), &[]);
     Ok(())
@@ -352,7 +373,7 @@ async fn stale_bundle_is_dropped_without_register() -> anyhow::Result<()> {
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(CURRENT_SESSION);
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -373,7 +394,7 @@ async fn stale_bundle_is_dropped_without_register() -> anyhow::Result<()> {
         "storage should not be touched for a stale bundle"
     );
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     assert_eq!(scheduler.outstanding(), &[]);
     Ok(())
@@ -391,7 +412,7 @@ async fn newer_bundle_triggers_liveness_refresh() -> anyhow::Result<()> {
 
     // Slow interval so we can be sure the second observed heartbeat is the refresh-induced one (the
     // periodic tick is 5 s away).
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness.clone()),
@@ -417,7 +438,7 @@ async fn newer_bundle_triggers_liveness_refresh() -> anyhow::Result<()> {
         liveness.heartbeat_count()
     );
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     assert_eq!(scheduler.outstanding(), &[]);
     Ok(())
@@ -432,7 +453,7 @@ async fn equal_session_passes_through_to_register() -> anyhow::Result<()> {
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(SESSION_ID);
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -456,7 +477,7 @@ async fn equal_session_passes_through_to_register() -> anyhow::Result<()> {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].session_id, SESSION_ID);
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     assert_eq!(scheduler.outstanding(), &[]);
     Ok(())
@@ -472,7 +493,7 @@ async fn stale_session_drops_assignment_and_refreshes() -> anyhow::Result<()> {
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(STALE_SESSION);
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness.clone()),
@@ -503,7 +524,7 @@ async fn stale_session_drops_assignment_and_refreshes() -> anyhow::Result<()> {
     assert!(storage.success_reports().is_empty());
     assert!(storage.failure_reports().is_empty());
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     assert_eq!(scheduler.outstanding(), &[]);
     Ok(())
@@ -518,7 +539,7 @@ async fn recoverable_storage_errors_drop_assignment() -> anyhow::Result<()> {
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(SESSION_ID);
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -549,7 +570,7 @@ async fn recoverable_storage_errors_drop_assignment() -> anyhow::Result<()> {
     assert!(storage.success_reports().is_empty());
     assert!(storage.failure_reports().is_empty());
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     assert_eq!(scheduler.outstanding(), &[]);
     Ok(())
@@ -564,7 +585,7 @@ async fn success_outcome_reports_outputs() -> anyhow::Result<()> {
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(SESSION_ID);
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness.clone()),
@@ -598,7 +619,7 @@ async fn success_outcome_reports_outputs() -> anyhow::Result<()> {
     );
     assert!(storage.failure_reports().is_empty());
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     assert_eq!(scheduler.outstanding(), &[]);
     Ok(())
@@ -611,7 +632,7 @@ async fn commit_success_reports_no_outputs_or_children() -> anyhow::Result<()> {
     let scheduler = MockScheduler::new();
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(SESSION_ID);
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -633,7 +654,7 @@ async fn commit_success_reports_no_outputs_or_children() -> anyhow::Result<()> {
         [] as [spider_core::job::submission::CompressedJobSubmission; 0]
     );
     assert!(storage.failure_reports().is_empty());
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     assert_eq!(scheduler.outstanding(), &[]);
     Ok(())
@@ -654,7 +675,7 @@ async fn reports_children_only_after_successful_execution() -> anyhow::Result<()
     let liveness = MockLiveness::with_initial_session(SESSION_ID);
     let em_id = liveness.em_id();
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -684,7 +705,7 @@ async fn reports_children_only_after_successful_execution() -> anyhow::Result<()
         "runtime must report the next task's successful execution"
     );
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
 
     let failures = storage.failure_reports();
@@ -749,7 +770,7 @@ async fn storage_report_error_does_not_kill_runtime() -> anyhow::Result<()> {
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(SESSION_ID);
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -772,7 +793,7 @@ async fn storage_report_error_does_not_kill_runtime() -> anyhow::Result<()> {
         storage.success_reports().len()
     );
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     assert!(
         storage.failure_reports().is_empty(),
@@ -794,7 +815,7 @@ async fn oversized_success_report_becomes_failure_and_runtime_keeps_serving() ->
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(SESSION_ID);
     let em_id = liveness.em_id();
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -830,7 +851,7 @@ async fn oversized_success_report_becomes_failure_and_runtime_keeps_serving() ->
     storage.push_register_response(Ok(next_context));
     assert!(wait_until(|| storage.success_reports().len() == 2, BOUNDED_WAIT).await);
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     let reports = storage.success_reports();
     assert_eq!(reports.len(), 2);
@@ -854,7 +875,7 @@ async fn drop_guard_cancels_token_when_run_future_dropped() -> anyhow::Result<()
     let storage = MockStorage::new();
     let liveness = MockLiveness::new();
 
-    let (runtime, _token) = Runtime::create(
+    let (runtime, _shutdown_handle) = Runtime::create(
         scheduler,
         storage,
         Arc::new(liveness.clone()),
@@ -901,7 +922,7 @@ async fn liveness_and_scheduler_heartbeats_advance_in_lockstep() -> anyhow::Resu
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(SESSION_ID);
 
-    let (runtime, _token) = Runtime::create(
+    let (runtime, _shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness.clone()),
@@ -949,7 +970,7 @@ async fn cancellation_during_register_leaves_assignment_unacked() -> anyhow::Res
     let storage = MockStorage::new();
     let liveness = MockLiveness::with_initial_session(SESSION_ID);
 
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -971,7 +992,7 @@ async fn cancellation_during_register_leaves_assignment_unacked() -> anyhow::Res
         "expected the runtime to enter register_task_instance before cancelling"
     );
 
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
 
     // Cancellation mid-register pushes nothing into `prev_assignments`, so the runtime never
@@ -1004,7 +1025,7 @@ async fn invalid_executor_response_reports_failure() -> anyhow::Result<()> {
     let mut config = runtime_config(HEARTBEAT_INTERVAL);
     config.executor_binary_path = script;
     config.package_dir = directory.clone();
-    let (runtime, token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler.clone(),
         storage.clone(),
         Arc::new(liveness),
@@ -1023,7 +1044,7 @@ async fn invalid_executor_response_reports_failure() -> anyhow::Result<()> {
             .starts_with("invalid executor response:")
     );
     assert!(storage.success_reports().is_empty());
-    token.cancel();
+    shutdown_handle.shut_down_gracefully();
     join.await??;
     std::fs::remove_dir_all(directory)?;
     Ok(())
