@@ -17,9 +17,9 @@ use spider_core::types::id::TaskInstanceId;
 use spider_core::types::io::ExecutionContext;
 use spider_core::types::resource_group::ExternalResourceGroupCredentials;
 use spider_core::types::scheduler::TaskAssignmentRecord;
+use spider_utils::shutdown::ShutdownHandle;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tokio_util::sync::CancellationToken;
 use tokio_util::sync::DropGuard;
 
 use crate::client::LivenessClient;
@@ -109,7 +109,7 @@ pub struct Runtime<
     log_join: JoinHandle<()>,
     scheduler_poll_wait_ms: u64,
     prev_assignments: VecDeque<TaskAssignmentRecord>,
-    cancellation_token: CancellationToken,
+    shutdown_handle: ShutdownHandle,
     _cancel_guard: DropGuard,
 }
 
@@ -135,7 +135,7 @@ impl<
     /// A tuple on success, containing:
     ///
     /// * The created [`Runtime`] instance, ready to run.
-    /// * The [`CancellationToken`] that the caller can use to request shutdown.
+    /// * The [`ShutdownHandle`] that the caller can use to request shutdown.
     ///
     /// # Errors
     ///
@@ -148,7 +148,7 @@ impl<
         storage_client: StorageClientType,
         liveness_client: LivenessClientType,
         config: RuntimeConfig,
-    ) -> Result<(Self, CancellationToken), RuntimeError> {
+    ) -> Result<(Self, ShutdownHandle), RuntimeError> {
         // TODO: Register with a placeholder address. This should be updated when the system needs
         // to store locality metadata. See https://github.com/y-scope/spider/issues/406 for detail.
         let registration = liveness_client
@@ -166,9 +166,9 @@ impl<
             "Execution manager registered with storage."
         );
 
-        let cancellation_token = CancellationToken::new();
+        let shutdown_handle = ShutdownHandle::new();
         let (log_handle, log_join) =
-            executor_log_collection::spawn(tokio::io::stdout(), cancellation_token.clone());
+            executor_log_collection::spawn(tokio::io::stdout(), shutdown_handle.clone());
 
         let process_pool = ProcessPool::new(
             ProcessPoolConfig {
@@ -184,18 +184,18 @@ impl<
             em_id,
             liveness_client,
             session_tracker.clone(),
-            cancellation_token.clone(),
+            shutdown_handle.clone(),
             config.heartbeat_interval,
         );
 
         let scheduler_heartbeat_client = scheduler_client.clone();
         let scheduler_heartbeat_interval = config.scheduler_heartbeat_interval;
-        let scheduler_heartbeat_cancellation_token = cancellation_token.child_token();
+        let scheduler_heartbeat_shutdown_handle = shutdown_handle.clone();
         let scheduler_heartbeat_join = tokio::spawn(async move {
             let mut interval = tokio::time::interval(scheduler_heartbeat_interval);
             loop {
                 tokio::select! {
-                    () = scheduler_heartbeat_cancellation_token.cancelled() => {
+                    () = scheduler_heartbeat_shutdown_handle.cancelled() => {
                         tracing::info!(em_id = ? em_id, "Scheduler heartbeat task cancelled.");
                         break;
                     }
@@ -214,7 +214,7 @@ impl<
             }
         });
 
-        let cancel_guard = cancellation_token.clone().drop_guard();
+        let cancel_guard = shutdown_handle.drop_guard();
         let runtime = Self {
             em_id,
             resource_group_id: registration.resource_group_id,
@@ -228,10 +228,10 @@ impl<
             log_join,
             scheduler_poll_wait_ms: config.scheduler_poll_wait_ms,
             prev_assignments: VecDeque::new(),
-            cancellation_token: cancellation_token.clone(),
+            shutdown_handle: shutdown_handle.clone(),
             _cancel_guard: cancel_guard,
         };
-        Ok((runtime, cancellation_token))
+        Ok((runtime, shutdown_handle))
     }
 
     /// # Returns
@@ -245,7 +245,8 @@ impl<
     ///
     /// # Returns
     ///
-    /// `Ok(())` after a clean shutdown triggered by cancellation.
+    /// `Ok(())` if the main loop stopped without an error. Check [`ShutdownHandle::is_fatal`] after
+    /// shutdown to determine whether a background task failed.
     ///
     /// # Errors
     ///
@@ -257,7 +258,7 @@ impl<
         let result = self.main_loop().await;
 
         tracing::info!(em_id = ? self.em_id, "Runtime main loop exited. Shutting down.");
-        self.cancellation_token.cancel();
+        self.shutdown_handle.shut_down_gracefully();
 
         // NOTE: The process pool is dropped before the executor log actor is joined: the pool holds
         // an [`executor_log_collection::ExecutorLogHandle`], which must be closed to terminate the
@@ -271,6 +272,7 @@ impl<
                 }
                 Err(e) => {
                     tracing::error!(error = ? e, "Liveness actor exited on panic.");
+                    self.shutdown_handle.shut_down_fatally();
                 }
             }
         };
@@ -282,6 +284,7 @@ impl<
                 }
                 Err(e) => {
                     tracing::error!(error = ? e, "Scheduler heartbeat task exited on panic.");
+                    self.shutdown_handle.shut_down_fatally();
                 }
             }
         };
@@ -304,6 +307,7 @@ impl<
                 }
                 Err(e) => {
                     tracing::error!(error = ? e, "Executor log actor exited on panic.");
+                    self.shutdown_handle.shut_down_fatally();
                 }
             }
         };
@@ -337,7 +341,7 @@ impl<
         loop {
             let response = tokio::select! {
                 biased;
-                () = self.cancellation_token.cancelled() => return Ok(()),
+                () = self.shutdown_handle.cancelled() => return Ok(()),
                 result = self.scheduler_client.next_task(
                     self.em_id,
                     self.resource_group_id,
@@ -437,9 +441,9 @@ impl<
 
     /// Registers a task instance with storage.
     ///
-    /// Races the storage call against [`Self::cancellation_token`]: when it fires, the method
-    /// returns `Ok(None)` and the next [`Self::main_loop`] iteration observes the token via its
-    /// top-level [`tokio::select!`] and exits.
+    /// Races the storage call against [`Self::shutdown_handle`]: when it fires, the method returns
+    /// `Ok(None)` and the next [`Self::main_loop`] iteration observes the token via its top-level
+    /// [`tokio::select!`] and exits.
     ///
     /// # Returns
     ///
@@ -461,7 +465,7 @@ impl<
     ) -> Result<Option<ExecutionContext>, RuntimeError> {
         let register_result = tokio::select! {
             biased;
-            () = self.cancellation_token.cancelled() => return Ok(None),
+            () = self.shutdown_handle.cancelled() => return Ok(None),
             result = self.storage_client.register_task_instance(
                 response.task_assignment.job_id,
                 response.task_assignment.task_id,

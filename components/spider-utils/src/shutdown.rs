@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use tokio_util::sync::CancellationToken;
+use tokio_util::sync::DropGuard;
 
 /// A cloneable handle to a service's cancellation token and its fatal flag.
 #[derive(Clone, Debug, Default)]
@@ -22,6 +23,14 @@ impl ShutdownHandle {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// # Returns
+    ///
+    /// A guard that requests graceful shutdown when dropped.
+    #[must_use]
+    pub fn drop_guard(&self) -> DropGuard {
+        self.token.clone().drop_guard()
     }
 
     /// Cancels the token without marking the shutdown as fatal.
