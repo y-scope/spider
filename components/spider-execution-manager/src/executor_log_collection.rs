@@ -113,7 +113,13 @@ struct ExecutorLogActor<WriterType: AsyncWrite + Unpin> {
 }
 
 impl<WriterType: AsyncWrite + Unpin> ExecutorLogActor<WriterType> {
-    /// Drains the log line channel and flushes the output stream before requesting shutdown.
+    /// Drains queued log lines when the channel closes, then flushes the output stream. An append
+    /// error stops the drain and requests fatal shutdown before the final flush. A failed final
+    /// flush also requests fatal shutdown.
+    ///
+    /// Requesting graceful shutdown on exit is safe because the process pool holds an
+    /// [`ExecutorLogHandle`] until the runtime drops the pool during shutdown. A graceful request
+    /// preserves any earlier fatal shutdown request.
     async fn run(mut self) {
         // Channel closure is the actor's only shutdown signal: `recv` yields `None` only once every
         // sender is gone and the queue is drained, so no queued line can be lost.
