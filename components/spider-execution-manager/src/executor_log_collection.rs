@@ -188,24 +188,37 @@ mod tests {
     /// has to interleave with the reader instead of writing everything into the buffer at once.
     const DUPLEX_BUF_CAP: usize = 32;
 
-    /// Output stream standing in for broken stdout, which fails every operation intentionally.
-    struct BrokenWriter;
+    /// Output stream that fails a single write or flush independently.
+    enum TestWriter {
+        FailNextWrite,
+        FailNextFlush,
+        Healthy,
+    }
 
-    impl AsyncWrite for BrokenWriter {
+    impl AsyncWrite for TestWriter {
         fn poll_write(
-            self: Pin<&mut Self>,
+            mut self: Pin<&mut Self>,
             _cx: &mut Context<'_>,
-            _buf: &[u8],
+            buf: &[u8],
         ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+            if matches!(*self, Self::FailNextWrite) {
+                // The final flush retries the buffered write. Let that retry succeed.
+                *self = Self::Healthy;
+                return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
+            }
+            Poll::Ready(Ok(buf.len()))
         }
 
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+        fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if matches!(*self, Self::FailNextFlush) {
+                *self = Self::Healthy;
+                return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
+            }
+            Poll::Ready(Ok(()))
         }
 
         fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+            Poll::Ready(Ok(()))
         }
     }
 
@@ -291,7 +304,7 @@ mod tests {
     #[tokio::test]
     async fn flush_failure_upgrades_graceful_shutdown_to_fatal() {
         let shutdown_handle = ShutdownHandle::new();
-        let (handle, join) = spawn(BrokenWriter, shutdown_handle.clone());
+        let (handle, join) = spawn(TestWriter::FailNextFlush, shutdown_handle.clone());
         shutdown_handle.shut_down_gracefully();
         drop(handle);
 
@@ -302,7 +315,7 @@ mod tests {
     #[tokio::test]
     async fn write_error_requests_fatal_shutdown() {
         let shutdown_handle = ShutdownHandle::new();
-        let (handle, join) = spawn(BrokenWriter, shutdown_handle.clone());
+        let (handle, join) = spawn(TestWriter::FailNextWrite, shutdown_handle.clone());
 
         handle.write_line("into the void".to_owned()).await;
 
