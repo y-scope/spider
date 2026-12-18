@@ -7,6 +7,7 @@
 
 use std::io;
 
+use spider_utils::shutdown::ShutdownHandle;
 #[cfg(test)]
 use tokio::io::AsyncBufReadExt;
 #[cfg(test)]
@@ -18,7 +19,6 @@ use tokio::io::BufReader;
 use tokio::io::BufWriter;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
 
 /// Cloneable handle for sending log lines into the running actor.
 #[derive(Clone, Debug)]
@@ -38,11 +38,8 @@ impl ExecutorLogHandle {
 /// Spawns the executor log actor on the current tokio runtime.
 ///
 /// The actor exits once every [`ExecutorLogHandle`] has been dropped and the lines they queued have
-/// been written out, or earlier if the output stream fails. Both paths cancel `cancellation_token`,
-/// so a completed [`JoinHandle`] does not by itself mean the shutdown was a clean one.
-///
-/// `cancellation_token` is fire-only: the actor never awaits it, since stopping on cancellation
-/// would discard the lines still queued behind it.
+/// been written out, or earlier if the output stream fails. A write or flush failure requests fatal
+/// shutdown. The actor drains queued lines even after shutdown is requested.
 ///
 /// # Type Parameters
 ///
@@ -56,13 +53,13 @@ impl ExecutorLogHandle {
 /// * The spawned actor's [`JoinHandle`].
 pub fn spawn<WriterType: AsyncWrite + Unpin + Send + 'static>(
     writer: WriterType,
-    cancellation_token: CancellationToken,
+    shutdown_handle: ShutdownHandle,
 ) -> (ExecutorLogHandle, JoinHandle<()>) {
     let (sender, receiver) = mpsc::channel(LINE_CHANNEL_CAP);
     let actor = ExecutorLogActor {
         receiver,
         writer: BufWriter::new(writer),
-        cancellation_token,
+        shutdown_handle,
     };
     let join = tokio::spawn(actor.run());
     (ExecutorLogHandle { sender }, join)
@@ -112,17 +109,19 @@ const LINE_CHANNEL_CAP: usize = 1024;
 struct ExecutorLogActor<WriterType: AsyncWrite + Unpin> {
     receiver: mpsc::Receiver<String>,
     writer: BufWriter<WriterType>,
-    cancellation_token: CancellationToken,
+    shutdown_handle: ShutdownHandle,
 }
 
 impl<WriterType: AsyncWrite + Unpin> ExecutorLogActor<WriterType> {
-    /// Drives the actor until the log line channel closes or the output stream fails, then cancels
-    /// the runtime.
+    /// Appends each log line as it arrives. Once all senders are dropped, the actor drains any
+    /// remaining lines and flushes the output stream.
     ///
-    /// Cancelling unconditionally is safe because the process pool holds an [`ExecutorLogHandle`]
-    /// for its whole lifetime: the channel cannot close while the runtime is live, and a normal
-    /// shutdown drops the pool first, so the token is already cancelled by the time the actor
-    /// exits.
+    /// An append error stops the actor from reading further lines and requests fatal shutdown
+    /// before the final flush. A failed final flush also requests fatal shutdown.
+    ///
+    /// Requesting graceful shutdown on exit is safe because the process pool holds an
+    /// [`ExecutorLogHandle`] until the runtime drops the pool during shutdown. A graceful request
+    /// preserves any earlier fatal shutdown request.
     async fn run(mut self) {
         // Channel closure is the actor's only shutdown signal: `recv` yields `None` only once every
         // sender is gone and the queue is drained, so no queued line can be lost.
@@ -132,16 +131,18 @@ impl<WriterType: AsyncWrite + Unpin> ExecutorLogActor<WriterType> {
                     err = % e,
                     "Failed to write an executor log line. Executor log actor shutting down."
                 );
+                self.shutdown_handle.shut_down_fatally();
                 break;
             }
         }
 
         if let Err(e) = self.writer.flush().await {
             tracing::error!(err = % e, "Failed to flush the final executor log lines.");
+            self.shutdown_handle.shut_down_fatally();
         }
 
         tracing::info!("Executor log actor exited. Cancelling the runtime.");
-        self.cancellation_token.cancel();
+        self.shutdown_handle.shut_down_gracefully();
     }
 
     /// Appends one newline-terminated line to the output stream.
@@ -174,9 +175,9 @@ mod tests {
     use std::task::Poll;
     use std::time::Duration;
 
+    use spider_utils::shutdown::ShutdownHandle;
     use tokio::io::AsyncWrite;
     use tokio::task::JoinHandle;
-    use tokio_util::sync::CancellationToken;
 
     use super::spawn;
     use super::spawn_line_collector;
@@ -187,24 +188,37 @@ mod tests {
     /// has to interleave with the reader instead of writing everything into the buffer at once.
     const DUPLEX_BUF_CAP: usize = 32;
 
-    /// Output stream standing in for broken stdout, which fails every operation intentionally.
-    struct BrokenWriter;
+    /// Output stream that fails a single write or flush independently.
+    enum TestWriter {
+        FailNextWrite,
+        FailNextFlush,
+        Healthy,
+    }
 
-    impl AsyncWrite for BrokenWriter {
+    impl AsyncWrite for TestWriter {
         fn poll_write(
-            self: Pin<&mut Self>,
+            mut self: Pin<&mut Self>,
             _cx: &mut Context<'_>,
-            _buf: &[u8],
+            buf: &[u8],
         ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+            if matches!(*self, Self::FailNextWrite) {
+                // The final flush retries the buffered write. Let that retry succeed.
+                *self = Self::Healthy;
+                return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
+            }
+            Poll::Ready(Ok(buf.len()))
         }
 
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+        fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if matches!(*self, Self::FailNextFlush) {
+                *self = Self::Healthy;
+                return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
+            }
+            Poll::Ready(Ok(()))
         }
 
         fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)))
+            Poll::Ready(Ok(()))
         }
     }
 
@@ -235,7 +249,7 @@ mod tests {
 
         let (writer, reader) = tokio::io::duplex(DUPLEX_BUF_CAP);
         let collector = spawn_line_collector(reader);
-        let (handle, join) = spawn(writer, CancellationToken::new());
+        let (handle, join) = spawn(writer, ShutdownHandle::new());
 
         let expected: Vec<String> = (0..LINE_COUNT)
             .map(|i| format!("executor line {i}"))
@@ -253,8 +267,8 @@ mod tests {
     async fn queued_lines_are_written_before_exit() {
         let (writer, reader) = tokio::io::duplex(DUPLEX_BUF_CAP);
         let collector = spawn_line_collector(reader);
-        let cancellation_token = CancellationToken::new();
-        let (handle, join) = spawn(writer, cancellation_token.clone());
+        let shutdown_handle = ShutdownHandle::new();
+        let (handle, join) = spawn(writer, shutdown_handle.clone());
 
         let expected = vec!["first".to_owned(), "second".to_owned(), "third".to_owned()];
         for line in &expected {
@@ -264,14 +278,15 @@ mod tests {
 
         join_actor(join).await;
         assert_eq!(join_collector(collector).await, expected);
-        assert!(cancellation_token.is_cancelled());
+        assert!(shutdown_handle.is_cancelled());
+        assert!(!shutdown_handle.is_fatal());
     }
 
     #[tokio::test]
     async fn cloned_handles_share_the_writer() {
         let (writer, reader) = tokio::io::duplex(DUPLEX_BUF_CAP);
         let collector = spawn_line_collector(reader);
-        let (handle, join) = spawn(writer, CancellationToken::new());
+        let (handle, join) = spawn(writer, ShutdownHandle::new());
         let cloned_handle = handle.clone();
 
         handle.write_line("from the original".to_owned()).await;
@@ -287,16 +302,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_error_exits_and_cancels_runtime() {
-        let cancellation_token = CancellationToken::new();
-        let (handle, join) = spawn(BrokenWriter, cancellation_token.clone());
+    async fn flush_failure_upgrades_graceful_shutdown_to_fatal() {
+        let shutdown_handle = ShutdownHandle::new();
+        let (handle, join) = spawn(TestWriter::FailNextFlush, shutdown_handle.clone());
+        shutdown_handle.shut_down_gracefully();
+        drop(handle);
+
+        join_actor(join).await;
+        assert!(shutdown_handle.is_fatal());
+    }
+
+    #[tokio::test]
+    async fn write_error_requests_fatal_shutdown() {
+        let shutdown_handle = ShutdownHandle::new();
+        let (handle, join) = spawn(TestWriter::FailNextWrite, shutdown_handle.clone());
 
         handle.write_line("into the void".to_owned()).await;
 
         // `handle` is deliberately still alive: the actor must exit on the broken stream alone,
         // without the channel closing.
         join_actor(join).await;
-        assert!(cancellation_token.is_cancelled());
+        assert!(shutdown_handle.is_cancelled());
+        assert!(shutdown_handle.is_fatal());
         drop(handle);
     }
 }

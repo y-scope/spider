@@ -5,17 +5,17 @@
 //!
 //! 1. A [`tokio::time::interval`] driving periodic heartbeat ticks.
 //! 2. An [`mpsc`] command channel from the rest of the runtime.
-//! 3. A [`CancellationToken`] that the runtime flips on shutdown.
+//! 3. A [`ShutdownHandle`] shared with the runtime.
 
 use std::time::Duration;
 
 use spider_core::session::SessionTracker;
 use spider_core::types::id::ExecutionManagerId;
+use spider_utils::shutdown::ShutdownHandle;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Interval;
 use tokio::time::MissedTickBehavior;
-use tokio_util::sync::CancellationToken;
 
 use crate::client::LivenessClient;
 use crate::client::LivenessResponseError;
@@ -66,7 +66,7 @@ pub fn spawn<LivenessClientType: LivenessClient + Clone + 'static>(
     em_id: ExecutionManagerId,
     client: LivenessClientType,
     session_tracker: SessionTracker,
-    cancellation_token: CancellationToken,
+    shutdown_handle: ShutdownHandle,
     heartbeat_interval: Duration,
 ) -> (LivenessHandle, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel(COMMAND_CHANNEL_CAP);
@@ -77,7 +77,7 @@ pub fn spawn<LivenessClientType: LivenessClient + Clone + 'static>(
         client,
         session_tracker,
         cmd_receiver: rx,
-        cancellation_token,
+        shutdown_handle,
         interval,
     };
     let join = tokio::spawn(actor.run());
@@ -98,7 +98,7 @@ struct LivenessActor<LivenessClientType: LivenessClient + Clone> {
     client: LivenessClientType,
     session_tracker: SessionTracker,
     cmd_receiver: mpsc::Receiver<LivenessCommand>,
-    cancellation_token: CancellationToken,
+    shutdown_handle: ShutdownHandle,
     interval: Interval,
 }
 
@@ -107,7 +107,7 @@ impl<LivenessClientType: LivenessClient + Clone> LivenessActor<LivenessClientTyp
     async fn run(mut self) {
         loop {
             tokio::select! {
-                () = self.cancellation_token.cancelled() => {
+                () = self.shutdown_handle.cancelled() => {
                     tracing::info!("Cancellation token received. Liveness actor shutting down.");
                     break;
                 },
@@ -156,7 +156,7 @@ impl<LivenessClientType: LivenessClient + Clone> LivenessActor<LivenessClientTyp
                              concurrent session updates in the current implementation. Cancelling \
                              the runtime."
                         );
-                        self.cancellation_token.cancel();
+                        self.shutdown_handle.shut_down_fatally();
                     }
                 }
             }
@@ -164,21 +164,21 @@ impl<LivenessClientType: LivenessClient + Clone> LivenessActor<LivenessClientTyp
                 tracing::error!(
                     "Liveness reports execution manager marked dead. Cancelling the runtime."
                 );
-                self.cancellation_token.cancel();
+                self.shutdown_handle.shut_down_fatally();
             }
             Err(LivenessResponseError::ResourceGroupAuth) => {
                 tracing::error!(
                     "Storage returned an unexpected resource group authentication error for a \
                      heartbeat. Cancelling the runtime."
                 );
-                self.cancellation_token.cancel();
+                self.shutdown_handle.shut_down_fatally();
             }
             Err(LivenessResponseError::IllegalId(msg)) => {
                 tracing::error!(
                     err = %msg,
                     "Liveness rejected the execution manager ID. Cancelling the runtime."
                 );
-                self.cancellation_token.cancel();
+                self.shutdown_handle.shut_down_fatally();
             }
             Err(LivenessResponseError::Transport(msg)) => {
                 tracing::warn!(err = %msg, "Heartbeat transport error; retrying next tick.");
@@ -201,9 +201,9 @@ mod tests {
     use spider_core::types::id::ExecutionManagerId;
     use spider_core::types::id::SessionId;
     use spider_core::types::resource_group::ExternalResourceGroupCredentials;
+    use spider_utils::shutdown::ShutdownHandle;
     use tokio::sync::Notify;
     use tokio::task::JoinHandle;
-    use tokio_util::sync::CancellationToken;
 
     use super::LivenessHandle;
     use super::spawn;
@@ -312,13 +312,13 @@ mod tests {
     fn spawn_actor(
         client: Arc<MockLivenessClient>,
         tracker: SessionTracker,
-        cancellation_token: CancellationToken,
+        shutdown_handle: ShutdownHandle,
     ) -> (LivenessHandle, JoinHandle<()>) {
         spawn(
             ExecutionManagerId::random(),
             client,
             tracker,
-            cancellation_token,
+            shutdown_handle,
             Duration::from_mins(1),
         )
     }
@@ -337,60 +337,77 @@ mod tests {
         let client = Arc::new(MockLivenessClient::new());
         client.push_response(Ok(7));
         let tracker = SessionTracker::new(5);
-        let cancellation_token = CancellationToken::new();
+        let shutdown_handle = ShutdownHandle::new();
 
         let (_handle, join) = spawn_actor(
             Arc::clone(&client),
             tracker.clone(),
-            cancellation_token.clone(),
+            shutdown_handle.clone(),
         );
 
         client.wait_for_call().await;
         assert_eq!(tracker.current(), 7);
-        assert!(!cancellation_token.is_cancelled());
+        assert!(!shutdown_handle.is_cancelled());
 
-        cancellation_token.cancel();
+        shutdown_handle.shut_down_gracefully();
         join_actor(join).await;
     }
 
     #[tokio::test]
-    async fn marked_dead_cancels_runtime() {
+    async fn marked_dead_requests_fatal_shutdown() {
         let client = Arc::new(MockLivenessClient::new());
         client.push_response(Err(LivenessResponseError::MarkedDead));
-        let cancellation_token = CancellationToken::new();
+        let shutdown_handle = ShutdownHandle::new();
 
         let (_handle, join) = spawn_actor(
             Arc::clone(&client),
             SessionTracker::new(0),
-            cancellation_token.clone(),
+            shutdown_handle.clone(),
         );
 
-        tokio::time::timeout(Duration::from_secs(1), cancellation_token.cancelled())
+        tokio::time::timeout(Duration::from_secs(1), shutdown_handle.cancelled())
             .await
             .expect("token was not cancelled within 1s");
         join_actor(join).await;
+        assert!(shutdown_handle.is_fatal());
     }
 
     #[tokio::test]
-    async fn transport_error_does_not_cancel_runtime() {
+    async fn rejected_session_update_requests_fatal_shutdown() {
+        let client = Arc::new(MockLivenessClient::new());
+        client.push_response(Ok(4));
+        let shutdown_handle = ShutdownHandle::new();
+        let (_handle, join) = spawn_actor(client, SessionTracker::new(5), shutdown_handle.clone());
+
+        join_actor(join).await;
+        assert!(shutdown_handle.is_fatal());
+    }
+
+    #[tokio::test]
+    async fn transport_error_allows_next_heartbeat() {
         let client = Arc::new(MockLivenessClient::new());
         client.push_response(Err(LivenessResponseError::Transport(
             "simulated".to_owned(),
         )));
+        client.push_response(Ok(6));
         let tracker = SessionTracker::new(5);
-        let cancellation_token = CancellationToken::new();
+        let shutdown_handle = ShutdownHandle::new();
 
-        let (_handle, join) = spawn_actor(
+        let (handle, join) = spawn_actor(
             Arc::clone(&client),
             tracker.clone(),
-            cancellation_token.clone(),
+            shutdown_handle.clone(),
         );
 
         client.wait_for_call().await;
-        assert!(!cancellation_token.is_cancelled());
+        assert!(!shutdown_handle.is_cancelled());
         assert_eq!(tracker.current(), 5);
 
-        cancellation_token.cancel();
+        handle.refresh().await;
+        client.wait_for_call().await;
+        assert_eq!(tracker.current(), 6);
+
+        shutdown_handle.shut_down_gracefully();
         join_actor(join).await;
     }
 
@@ -400,12 +417,12 @@ mod tests {
         client.push_response(Ok(5));
         client.push_response(Ok(7));
         let tracker = SessionTracker::new(0);
-        let cancellation_token = CancellationToken::new();
+        let shutdown_handle = ShutdownHandle::new();
 
         let (handle, join) = spawn_actor(
             Arc::clone(&client),
             tracker.clone(),
-            cancellation_token.clone(),
+            shutdown_handle.clone(),
         );
 
         client.wait_for_call().await;
@@ -417,7 +434,7 @@ mod tests {
         assert_eq!(tracker.current(), 7);
         assert_eq!(client.call_count(), 2);
 
-        cancellation_token.cancel();
+        shutdown_handle.shut_down_gracefully();
         join_actor(join).await;
     }
 }

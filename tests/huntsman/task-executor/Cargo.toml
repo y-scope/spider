@@ -28,7 +28,7 @@ spider-core = { workspace = true }
 spider-execution-manager = { workspace = true }
 spider-task-executor = { workspace = true }
 spider-tdl = { workspace = true }
+spider-utils = { workspace = true }
 tabled = { workspace = true }
 test-utils = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "rt", "rt-multi-thread", "time"] }
-tokio-util = { workspace = true }

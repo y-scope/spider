@@ -29,12 +29,12 @@ use spider_execution_manager::process_pool::ProcessPool;
 use spider_execution_manager::process_pool::ProcessPoolConfig;
 use spider_task_executor::ExecutorError;
 use spider_tdl::TdlError;
+use spider_utils::shutdown::ShutdownHandle;
 use test_utils::PACKAGE_NAME;
 use test_utils::decode_single_output;
 use test_utils::single_input;
 use test_utils::task_executor_bin;
 use test_utils::tdl_package_dir;
-use tokio_util::sync::CancellationToken;
 
 /// Generous timeout for tasks expected to finish quickly.
 const NORMAL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -65,7 +65,7 @@ const SLOW_FIB_INDEX: u64 = 45;
 /// Panics if [`ProcessPool::new`] fails — i.e., the task-executor binary cannot be spawned.
 fn build_pool() -> ProcessPool {
     let (log_handle, _log_join) =
-        executor_log_collection::spawn(tokio::io::sink(), CancellationToken::new());
+        executor_log_collection::spawn(tokio::io::sink(), ShutdownHandle::new());
     let config = ProcessPoolConfig {
         executor_binary_path: task_executor_bin(),
         package_dir: tdl_package_dir(),
@@ -149,7 +149,7 @@ exec "$directory/real-executor"
     )?;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
     let (log_handle, _log_join) =
-        executor_log_collection::spawn(tokio::io::sink(), CancellationToken::new());
+        executor_log_collection::spawn(tokio::io::sink(), ShutdownHandle::new());
     let pool = ProcessPool::new(
         ProcessPoolConfig {
             executor_binary_path: script,

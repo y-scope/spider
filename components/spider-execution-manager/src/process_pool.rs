@@ -536,7 +536,7 @@ mod tests {
     use spider_core::task::TimeoutPolicy;
     use spider_core::types::io::SerializedTaskOutputs;
     use spider_core::types::io::TaskOutput;
-    use tokio_util::sync::CancellationToken;
+    use spider_utils::shutdown::ShutdownHandle;
 
     use super::*;
     use crate::executor_log_collection;
@@ -558,8 +558,7 @@ mod tests {
     async fn forward_and_collect(input: &[u8], max_line_bytes: usize) -> Vec<String> {
         let (writer, reader) = tokio::io::duplex(DUPLEX_BUF_CAP);
         let collector = executor_log_collection::spawn_line_collector(reader);
-        let (log_handle, log_join) =
-            executor_log_collection::spawn(writer, CancellationToken::new());
+        let (log_handle, log_join) = executor_log_collection::spawn(writer, ShutdownHandle::new());
 
         // `forward_executor_logs` owns `log_handle`, so returning here drops the last sender and
         // lets the actor drain and exit.

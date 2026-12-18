@@ -2495,10 +2495,10 @@ dependencies = [
  "spider-execution-manager",
  "spider-task-executor",
  "spider-tdl",
+ "spider-utils",
  "tabled",
  "test-utils",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]

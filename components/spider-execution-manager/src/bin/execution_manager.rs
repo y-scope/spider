@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::Parser;
 use spider_execution_manager::Config;
@@ -24,7 +25,7 @@ struct Cli {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn main() -> Result<ExitCode, Box<dyn Error>> {
     let _log_guard = set_up_logging();
     let cli = Cli::parse();
     let config = Config::from_yaml_file(&cli.config)
@@ -50,7 +51,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )?;
     let scheduler_client = GrpcSchedulerClient::connect(scheduler_endpoint, pool_size).await.inspect_err(|error| tracing::error!(error = % error, "Failed to connect to scheduler gRPC service."))?;
 
-    let (runtime, cancellation_token) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler_client,
         storage_client,
         liveness_client,
@@ -75,12 +76,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 tracing::error!(em_id, error = % error, "Failed to listen for Ctrl-C.");
             }
             tracing::info!(em_id, "Received Ctrl-C. Shutting down execution manager.");
-            cancellation_token.cancel();
+            shutdown_handle.shut_down_gracefully();
             run_handle.await
         }
         _ = sigterm.recv() => {
             tracing::info!(em_id, "Received SIGTERM. Shutting down execution manager.");
-            cancellation_token.cancel();
+            shutdown_handle.shut_down_gracefully();
             run_handle.await
         }
         result = &mut run_handle => {
@@ -95,5 +96,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         |error| tracing::error!(em_id, error = % error, "Execution manager exited on error."),
     )?;
 
-    Ok(())
+    if shutdown_handle.is_fatal() {
+        tracing::error!(em_id, "Execution manager shut down on a fatal error.");
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
 }
