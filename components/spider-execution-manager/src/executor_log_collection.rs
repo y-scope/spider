@@ -113,9 +113,11 @@ struct ExecutorLogActor<WriterType: AsyncWrite + Unpin> {
 }
 
 impl<WriterType: AsyncWrite + Unpin> ExecutorLogActor<WriterType> {
-    /// Drains queued log lines when the channel closes, then flushes the output stream. An append
-    /// error stops the drain and requests fatal shutdown before the final flush. A failed final
-    /// flush also requests fatal shutdown.
+    /// Appends each log line as it arrives. Once all senders are dropped, the actor drains any
+    /// remaining lines and flushes the output stream.
+    ///
+    /// An append error stops the actor from reading further lines and requests fatal shutdown
+    /// before the final flush. A failed final flush also requests fatal shutdown.
     ///
     /// Requesting graceful shutdown on exit is safe because the process pool holds an
     /// [`ExecutorLogHandle`] until the runtime drops the pool during shutdown. A graceful request
