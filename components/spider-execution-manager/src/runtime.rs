@@ -17,10 +17,10 @@ use spider_core::types::id::TaskInstanceId;
 use spider_core::types::io::ExecutionContext;
 use spider_core::types::resource_group::ExternalResourceGroupCredentials;
 use spider_core::types::scheduler::TaskAssignmentRecord;
+use spider_utils::shutdown::ShutdownGuard;
 use spider_utils::shutdown::ShutdownHandle;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tokio_util::sync::DropGuard;
 
 use crate::client::LivenessClient;
 use crate::client::LivenessResponseError;
@@ -110,7 +110,7 @@ pub struct Runtime<
     scheduler_poll_wait_ms: u64,
     prev_assignments: VecDeque<TaskAssignmentRecord>,
     shutdown_handle: ShutdownHandle,
-    _cancel_guard: DropGuard,
+    _shutdown_guard: ShutdownGuard,
 }
 
 impl<
@@ -214,7 +214,6 @@ impl<
             }
         });
 
-        let cancel_guard = shutdown_handle.drop_guard();
         let runtime = Self {
             em_id,
             resource_group_id: registration.resource_group_id,
@@ -229,7 +228,7 @@ impl<
             scheduler_poll_wait_ms: config.scheduler_poll_wait_ms,
             prev_assignments: VecDeque::new(),
             shutdown_handle: shutdown_handle.clone(),
-            _cancel_guard: cancel_guard,
+            _shutdown_guard: shutdown_handle.drop_guard(),
         };
         Ok((runtime, shutdown_handle))
     }

@@ -5,7 +5,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use tokio_util::sync::CancellationToken;
-use tokio_util::sync::DropGuard;
 
 /// A cloneable handle to a service's cancellation token and its fatal flag.
 #[derive(Clone, Debug, Default)]
@@ -29,8 +28,10 @@ impl ShutdownHandle {
     ///
     /// A guard that requests graceful shutdown when dropped.
     #[must_use]
-    pub fn drop_guard(&self) -> DropGuard {
-        self.token.clone().drop_guard()
+    pub fn drop_guard(&self) -> ShutdownGuard {
+        ShutdownGuard {
+            shutdown_handle: self.clone(),
+        }
     }
 
     /// Cancels the token without marking the shutdown as fatal.
@@ -66,9 +67,44 @@ impl ShutdownHandle {
     }
 }
 
+/// A guard that requests graceful shutdown through its [`ShutdownHandle`] when dropped.
+#[derive(Debug)]
+pub struct ShutdownGuard {
+    shutdown_handle: ShutdownHandle,
+}
+
+impl Drop for ShutdownGuard {
+    fn drop(&mut self) {
+        self.shutdown_handle.shut_down_gracefully();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::ShutdownHandle;
+
+    #[test]
+    fn dropping_guard_requests_graceful_shutdown() {
+        let handle = ShutdownHandle::new();
+        let guard = handle.drop_guard();
+        assert!(!handle.is_cancelled());
+
+        drop(guard);
+
+        assert!(handle.is_cancelled());
+        assert!(!handle.is_fatal());
+    }
+
+    #[test]
+    fn dropping_guard_preserves_fatal_shutdown() {
+        let handle = ShutdownHandle::new();
+        let guard = handle.drop_guard();
+        handle.shut_down_fatally();
+
+        drop(guard);
+
+        assert!(handle.is_fatal());
+    }
 
     #[test]
     fn shutting_down_fatally_sets_the_flag_and_cancels_the_token() {

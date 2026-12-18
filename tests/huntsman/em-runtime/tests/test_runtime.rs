@@ -875,7 +875,7 @@ async fn drop_guard_cancels_token_when_run_future_dropped() -> anyhow::Result<()
     let storage = MockStorage::new();
     let liveness = MockLiveness::new();
 
-    let (runtime, _shutdown_handle) = Runtime::create(
+    let (runtime, shutdown_handle) = Runtime::create(
         scheduler,
         storage,
         Arc::new(liveness.clone()),
@@ -887,12 +887,15 @@ async fn drop_guard_cancels_token_when_run_future_dropped() -> anyhow::Result<()
     assert!(liveness.wait_for_heartbeats(2, BOUNDED_WAIT).await);
 
     // Dropping the `runtime.run()` future inside a short timeout drops the Runtime itself, which
-    // fires the `DropGuard` and cancels the token the liveness actor watches.
+    // fires the `ShutdownGuard` and cancels the token the liveness actor watches.
     let timeout_result = tokio::time::timeout(Duration::from_millis(150), runtime.run()).await;
     assert!(
         timeout_result.is_err(),
         "run unexpectedly returned within the timeout window: {timeout_result:?}"
     );
+
+    assert!(shutdown_handle.is_cancelled());
+    assert!(!shutdown_handle.is_fatal());
 
     // Give the actor a moment to observe cancellation and drain any in-flight heartbeat call.
     tokio::time::sleep(2 * HEARTBEAT_INTERVAL).await;
@@ -936,8 +939,8 @@ async fn liveness_and_scheduler_heartbeats_advance_in_lockstep() -> anyhow::Resu
     scheduler.push(Ok(assignment_with_session(SESSION_ID)));
     storage.push_register_response(Err(StorageResponseError::CacheStale("skip".to_owned())));
 
-    // Drop the runtime after the window: dropping the `run` future fires the `DropGuard`, which
-    // cancels the liveness actor and the scheduler heartbeat task at the same point.
+    // Dropping the `run` future fires the `ShutdownGuard`, which cancels the liveness actor and the
+    // scheduler heartbeat task at the same point.
     let timeout_result = tokio::time::timeout(RUN_WINDOW, runtime.run()).await;
     assert!(
         timeout_result.is_err(),
