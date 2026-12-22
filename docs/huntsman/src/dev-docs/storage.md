@@ -2,192 +2,102 @@
 
 ## MariaDB Storage Schema
 
-The MariaDB storage contains the following tables.
-
-### workers
-
-This table contains worker information and their heartbeats.
-
-| Column Name | Data Type   | Not Null | Key / Uniqueness | Notes                                                 |
-|-------------|-------------|----------|------------------|-------------------------------------------------------|
-| id          | BINARY(16)  | Yes      | Primary Key      |                                                       |
-| heartbeat   | TIMESTAMP   | Yes      |                  | DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP |
-
-### schedulers
-
-This table contains scheduler information and their heartbeats.
-
-| Column Name | Data Type     | Not Null | Key / Uniqueness | Notes                                                 |
-|-------------|---------------|----------|------------------|-------------------------------------------------------|
-| id          | BINARY(16)    | Yes      | Primary Key      |                                                       |
-| address     | VARCHAR(40)   | Yes      |                  |                                                       |
-| port        | INT UNSIGNED  | Yes      |                  |                                                       |
-| heartbeat   | TIMESTAMP     | Yes      |                  | DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP |
+Spider creates six tables in MariaDB. The `CREATE TABLE` statements in
+[`schema.rs`][schema] define the schema. A dash in the **Default** column means the
+statement omits the `DEFAULT` clause.
 
 ### resource_groups
 
-This table keeps track of all resource groups.
+Each row identifies a resource group by its internal ID and unique external ID and stores its
+password.
 
-| Column Name  | Data Type    | Not Null | Key / Uniqueness  | Notes |
-|--------------|--------------|----------|-------------------|-------|
-| id           | BINARY(16)   | Yes      | Primary Key       |       |
-| external_id  | VARCHAR(256) | Yes      | Unique            |       |
+| Column        | Type              | Nullable   | Default   | Keys and attributes                       |
+|---------------|-------------------|------------|-----------|-------------------------------------------|
+| `id`          | `BIGINT UNSIGNED` | No         | —         | Primary key, `AUTO_INCREMENT`             |
+| `external_id` | `VARCHAR(256)`    | No         | —         | Unique index `external_resource_group_id` |
+| `password`    | `VARBINARY(2048)` | No         | —         |                                           |
 
 ### jobs
 
-This table contains the metadata of each job.
+Each row stores a job's inputs, execution state, retry counts and results. The compressed
+[task graph][task-graph] stores the tasks, their dependencies and values. Storage tracks
+live task state and values in its in-memory job cache.
 
-| Column Name       | Data Type                                                             | Not Null | Key / Uniqueness | Notes                                               |
-|-------------------|-----------------------------------------------------------------------|----------|------------------|-----------------------------------------------------|
-| id                | BINARY(16)                                                            | Yes      | Primary Key      |                                                     |
-| resource_group_id | BINARY(16)                                                            | Yes      | Index            | Foreign Key → resource_groups(id) ON DELETE CASCADE |
-| creation_time     | TIMESTAMP                                                             | Yes      | Index            | DEFAULT CURRENT_TIMESTAMP                           |
-| state             | ENUM ('RUNNING', 'PENDING_RETRY', 'SUCCEEDED', 'FAILED', 'CANCELLED') | Yes      | Index            | DEFAULT 'RUNNING'                                   |
-| max_num_retries   | INT UNSIGNED                                                          | Yes      |                  | DEFAULT 5                                           |
-| num_retries       | INT UNSIGNED                                                          | Yes      |                  | DEFAULT 0                                           |
+| Column                             | Type                | Nullable   | Default             | Keys and attributes              |
+|------------------------------------|---------------------|------------|---------------------|----------------------------------|
+| `id`                               | `BIGINT UNSIGNED`   | No         | —                   | Primary key, `AUTO_INCREMENT`    |
+| `resource_group_id`                | `BIGINT UNSIGNED`   | No         | —                   | Foreign key `job_resource_group` |
+| `state`                            | `ENUM`              | No         | `'Ready'`           | Index `job_state`                |
+| `compressed_serialized_task_graph` | `LONGBLOB`          | No         | —                   |                                  |
+| `compressed_serialized_job_inputs` | `LONGBLOB`          | No         | —                   |                                  |
+| `serialized_job_outputs`           | `LONGBLOB`          | Yes        | —                   |                                  |
+| `error_message`                    | `LONGTEXT`          | Yes        | —                   |                                  |
+| `created_at`                       | `TIMESTAMP`         | No         | `CURRENT_TIMESTAMP` |                                  |
+| `updated_at`                       | `TIMESTAMP`         | No         | `CURRENT_TIMESTAMP` | `ON UPDATE CURRENT_TIMESTAMP`    |
+| `ended_at`                         | `TIMESTAMP`         | Yes        | —                   |                                  |
+| `max_num_retries`                  | `INT UNSIGNED`      | No         | `0`                 |                                  |
+| `num_retries`                      | `INT UNSIGNED`      | No         | `0`                 |                                  |
+| `parent_id`                        | `BIGINT UNSIGNED`   | Yes        | `NULL`              | Index `job_parent`               |
+| `root_id`                          | `BIGINT UNSIGNED`   | Yes        | `NULL`              |                                  |
+| `depth`                            | `SMALLINT UNSIGNED` | No         | `0`                 |                                  |
 
-### tasks
+`JobState` defines the `state` values in order as `Ready`, `Running`, `CommitReady`, `CleanupReady`,
+`Succeeded`, `Failed`, `Cancelled` and `BlockingOnChildren`.
 
-This table contains the metadata of each task.
+The `job_resource_group` foreign key references `resource_groups(id)` with
+`ON UPDATE RESTRICT ON DELETE RESTRICT`. Spider maintains the job tree without foreign keys on
+`parent_id` or `root_id`. Both are `NULL` for a root job at depth zero. For a child job, they
+identify its immediate parent and the root of its tree.
 
-| Column Name             | Data Type                                                                | Not Null | Key / Uniqueness | Notes                                             |
-|-------------------------|--------------------------------------------------------------------------|----------|------------------|---------------------------------------------------|
-| id                      | BINARY(16)                                                               | Yes      |  Primary Key     |                                                   |
-| job_id                  | BINARY(16)                                                               | Yes      |                  | Foreign Key → jobs(id) ON DELETE CASCADE          |
-| package_name            | VARCHAR(64)                                                              | Yes      |                  |                                                   |
-| func_name               | VARCHAR(64)                                                              | Yes      |                  |                                                   |
-| language                | ENUM('CPP','RUST','PYTHON')                                              | Yes      |                  |                                                   |
-| state                   | ENUM('PENDING', 'READY', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED')  | Yes      |                  |                                                   |
-| num_parents             | INT UNSIGNED                                                             | Yes      |                  |                                                   |
-| num_succeeded_parents   | INT UNSIGNED                                                             | Yes      |                  | DEFAULT 0                                         |
-| task_graph_insertion_id | INT UNSIGNED                                                             | Yes      |                  | The insertion ID in the original task graph       |
-| timeout                 | FLOAT                                                                    |          |                  |                                                   |
-| max_num_retries         | INT UNSIGNED                                                             |          |                  | DEFAULT 0                                         |
-| num_retries             | INT UNSIGNED                                                             |          |                  | DEFAULT 0                                         |
-| instance_id             | BINARY(16)                                                               |          |                  | Set to the Id of the first finished task instance |
+### execution_managers
 
-### completed_task_control_flow_deps
+Each row records an execution manager's address, optional resource group, last heartbeat
+and time of confirmed death.
 
-This table records unique parent-to-child relationships for tasks whose parent has completed
-successfully. Each row represents a completed dependency and indicates that the parent task finished
-for the given child.
+| Column               | Type              | Nullable   | Default             | Keys and attributes                            |
+|----------------------|-------------------|------------|---------------------|------------------------------------------------|
+| `id`                 | `BIGINT UNSIGNED` | No         | —                   | Primary key, `AUTO_INCREMENT`                  |
+| `ip_address`         | `VARCHAR(45)`     | No         | —                   |                                                |
+| `resource_group_id`  | `BIGINT UNSIGNED` | Yes        | —                   | Foreign key `execution_manager_resource_group` |
+| `state`              | `ENUM`            | No         | `'Alive'`           |                                                |
+| `last_heartbeat_at`  | `TIMESTAMP`       | No         | `CURRENT_TIMESTAMP` |                                                |
+| `created_at`         | `TIMESTAMP`       | No         | `CURRENT_TIMESTAMP` |                                                |
+| `death_confirmed_at` | `TIMESTAMP`       | Yes        | `NULL`              |                                                |
 
-The primary purpose of this table is to make updates to `tasks(num_succeeded_parents)` idempotent.
+`ExecutionManagerState` defines the `state` values `Alive` and `Dead`. The composite index
+`execution_manager_liveness` covers `(state, last_heartbeat_at)`. The foreign key
+`execution_manager_resource_group` references `resource_groups(id)` with
+`ON UPDATE RESTRICT ON DELETE RESTRICT`.
 
-| Column Name  | Data Type  | Not Null | Key / Uniqueness              | Notes                                     |
-|--------------|------------|----------|-------------------------------|-------------------------------------------|
-| parent       | BINARY(16) | Yes      | Index, Unique(parent, child)  | Foreign key → tasks(id) ON DELETE CASCADE |
-| child        | BINARY(16) | Yes      | Index, Unique(parent, child)  | Foreign key → tasks(id) ON DELETE CASCADE |
+### schedulers
 
-### input_tasks
+Each row records a scheduler's host, port and registration time.
 
-This table records all input tasks for jobs.
+| Column       | Type                | Nullable   | Default             | Keys and attributes           |
+|--------------|---------------------|------------|---------------------|-------------------------------|
+| `id`         | `BIGINT UNSIGNED`   | No         | —                   | Primary key, `AUTO_INCREMENT` |
+| `host`       | `VARCHAR(255)`      | No         | —                   |                               |
+| `port`       | `SMALLINT UNSIGNED` | No         | —                   |                               |
+| `created_at` | `TIMESTAMP`         | No         | `CURRENT_TIMESTAMP` |                               |
 
-| Column Name  | Data Type    | Not Null | Key / Uniqueness | Notes                                     |
-|--------------|--------------|----------|------------------|-------------------------------------------|
-| job_id       | BINARY(16)   | Yes      | Index            | Foreign key → jobs(id) ON DELETE CASCADE  |
-| task_id      | BINARY(16)   | Yes      | Primary Key      | Foreign key → tasks(id) ON DELETE CASCADE |
+### sessions
 
-### output_tasks
+Each storage process inserts a row at startup to obtain a new session ID.
 
-This table records all output tasks for jobs.
+| Column       | Type              | Nullable   | Default   | Keys and attributes           |
+|--------------|-------------------|------------|-----------|-------------------------------|
+| `session_id` | `BIGINT UNSIGNED` | No         | —         | Primary key, `AUTO_INCREMENT` |
 
-| Column Name | Data Type    | Not Null | Key / Uniqueness | Notes                                     |
-|-------------|--------------|----------|------------------|-------------------------------------------|
-| job_id      | BINARY(16)   | Yes      | Index            | Foreign key → jobs(id) ON DELETE CASCADE  |
-| task_id     | BINARY(16)   | Yes      | Primary Key      | Foreign key → tasks(id) ON DELETE CASCADE |
+### storage_fence
 
-### shared_values
+Each fence ID maps to the current storage session. When a newer session takes over the same
+fence, the previous process's session ID no longer matches the row. Fence checks then prevent
+that process from committing protected writes.
 
-This table keeps track of shareable values. The lifecycle of these values is managed based on
-reference counting.
+| Column       | Type              | Nullable   | Default   | Keys and attributes   |
+|--------------|-------------------|------------|-----------|-----------------------|
+| `id`         | `BIGINT UNSIGNED` | No         | —         | Primary key           |
+| `session_id` | `BIGINT UNSIGNED` | No         | —         |                       |
 
-| Column Name        | Data Type       | Not Null | Key / Uniqueness | Notes                                  |
-|--------------------|-----------------|----------|------------------|----------------------------------------|
-| id                 | BINARY(16)      | Yes      | Primary Key      |                                        |
-| task_graph_data_id | BINARY(16)      | Yes      |                  | The data ID in the original task graph |
-| type               | VARBINARY(1024) | Yes      |                  |                                        |
-| payload            | VARBINARY(1024) | Yes      |                  |                                        |
-
-### resource_group_to_shared_value_ref
-
-This table keeps track of all references from resource groups to shared values.
-
-| Column Name       | Data Type  | Not Null | Key / Uniqueness | Notes                             |
-|-------------------|------------|----------|------------------|-----------------------------------|
-| id                | BINARY(16) | Yes      | Index            | Foreign key → shared_values(id)   |
-| resource_group_id | BINARY(16) | Yes      | Index            | Foreign key → resource_groups(id) |
-
-### job_to_shared_value_ref
-
-This table keeps track of all references from jobs to shared values.
-
-| Column Name | Data Type  | Not Null | Key / Uniqueness | Notes                           |
-|-------------|------------|----------|------------------|---------------------------------|
-| id          | BINARY(16) | Yes      | Index            | Foreign key → shared_values(id) |
-| job_id      | BINARY(16) | Yes      | Index            | Foreign key → jobs(id)          |
-
-### values
-
-This table keeps track of all values. The lifecycle of these values binds to the lifecycle of the
-owner job.
-
-| Column Name        | Data Type       | Not Null | Key / Uniqueness | Notes                                    |
-|--------------------|-----------------|----------|------------------|------------------------------------------|
-| id                 | INT UNSIGNED    | Yes      | Primary Key      | AUTO_INCREMENT                           |
-| task_graph_data_id | INT UNSIGNED    | Yes      |                  | The data ID in the original task graph   |
-| owner_job_id       | BINARY(16)      | Yes      | Index            | Foreign key → jobs(id) ON DELETE CASCADE |
-| type               | VARBINARY(1024) | Yes      |                  |                                          |
-| payload            | VARBINARY(1024) |          |                  |                                          |
-
-### task_inputs
-
-This table records all task inputs, each references to a value or a shared value.
-
-| Column Name     | Data Type                      | Not Null | Key / Uniqueness                | Notes                                     |
-|-----------------|--------------------------------|----------|---------------------------------|-------------------------------------------|
-| task_id         | BINARY(16)                     | Yes      | Primary Key (task_id, position) | Foreign key → tasks(id) ON DELETE CASCADE |
-| position        | INT UNSIGNED                   | Yes      | Primary Key (task_id, position) |                                           |
-| type            | ENUM ('VALUE', 'SHARED_VALUE') | Yes      |                                 |                                           |
-| value_id        | INT UNSIGNED                   |          |                                 | Foreign key → values(id)                  |
-| shared_value_id | BINARY(16)                     |          |                                 | Foreign key → shared_values(id)           |
-
-### task_outputs
-
-This table records all task outputs, each references to a value or a shared value.
-
-| Column Name     | Data Type                      | Not Null | Key / Uniqueness | Notes                           |
-|-----------------|--------------------------------|----------|------------------|---------------------------------|
-| task_id         | BINARY(16)                     | Yes      | Primary Key      | Foreign key → tasks(id)         |
-| position        | INT UNSIGNED                   | Yes      | Primary Key      |                                 |
-| type            | ENUM ('VALUE', 'SHARED_VALUE') | Yes      |                  |                                 |
-| value_id        | INT UNSIGNED                   |          |                  | Foreign key → values(id)        |
-| shared_value_id | BINARY(16)                     |          |                  | Foreign key → shared_values(id) |
-
-### task_control_flow_deps
-
-This table records all parent-to-child relationships for tasks.
-
-| Column Name | Data Type    | Not Null | Key / Uniqueness | Notes                   |
-|-------------|--------------|----------|------------------|-------------------------|
-| parent      | BINARY(16)   | Yes      | Index            | Foreign key → tasks(id) |
-| child       | BINARY(16)   | Yes      | Index            | Foreign key → tasks(id) |
-
-### task_instances
-
-This table contains the metadata of all task instances.
-
-| Column Name | Data Type  | Not Null | Key / Uniqueness | Notes                     |
-|-------------|------------|----------|------------------|---------------------------|
-| id          | BINARY(16) | Yes      | Primary Key      |                           |
-| task_id     | BINARY(16) | Yes      |                  | Foreign key → tasks(id)   |
-| start_time  | TIMESTAMP  | Yes      |                  | DEFAULT CURRENT_TIMESTAMP |
-
-### shared_value_localities
-
-This table keeps track of all localities associated with shared values.
-
-| Column Name | Data Type   | Not Null | Key / Uniqueness | Notes                           |
-|-------------|-------------|----------|------------------|---------------------------------|
-| id          | BINARY(16)  | Yes      | Index            | Foreign key → shared_values(id) |
-| address     | VARCHAR(40) | Yes      |                  |                                 |
+[schema]: https://github.com/y-scope/spider/blob/main/components/spider-storage/src/db/mariadb/schema.rs
+[task-graph]: task-graph.md
