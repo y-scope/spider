@@ -237,16 +237,16 @@ mod task_decl {
     /// ## Forwarded from calls
     ///
     /// * [`TaskContext::create_child_job_submission`]'s errors.
-    /// * [`spider_core::task::TaskGraph::insert_task`]'s errors, as [`TdlError::ExecutionError`].
-    /// * [`spider_core::types::io::TaskGraphInputBuilder::append_task_input`]'s errors, as
+    /// * [`spider_tdl::TaskGraph::insert_task`]'s errors, as [`TdlError::ExecutionError`].
+    /// * [`spider_tdl::TaskGraphInputBuilder::append_task_input`]'s errors, as
     ///   [`TdlError::ExecutionError`].
     fn submit_child(ctx: &TaskContext, index: u64) -> Result<(), TdlError> {
-        use spider_core::task::DataTypeDescriptor;
-        use spider_core::task::TaskDescriptor;
-        use spider_core::task::TaskGraph;
-        use spider_core::task::TdlContext;
-        use spider_core::task::ValueTypeDescriptor;
-        use spider_core::types::io::TaskGraphInputBuilder;
+        use spider_tdl::DataTypeDescriptor;
+        use spider_tdl::TaskDescriptor;
+        use spider_tdl::TaskGraph;
+        use spider_tdl::TaskGraphInputBuilder;
+        use spider_tdl::TdlContext;
+        use spider_tdl::ValueTypeDescriptor;
 
         let integer = DataTypeDescriptor::Value(ValueTypeDescriptor::int64());
         let mut graph = TaskGraph::default();

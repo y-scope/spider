@@ -15,8 +15,7 @@ use huntsman_nn_core::NUM_INPUTS;
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use spider_core::types::io::TaskGraphInputBuilder;
-use spider_core::types::resource_group::ExternalResourceGroupCredentials;
+use spider_client::TaskGraphInputBuilder;
 use tokio::task::JoinSet;
 
 #[tokio::test]
@@ -118,6 +117,8 @@ async fn run_neural_network_job(
     seed: u64,
     share_first_layer_inputs: bool,
 ) -> anyhow::Result<()> {
+    use spider_client::ExternalResourceGroupCredentials;
+
     /// Relative-tolerance float comparison.
     const REL_TOL: f64 = 1.0e-12;
 

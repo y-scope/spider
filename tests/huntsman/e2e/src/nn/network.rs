@@ -4,13 +4,7 @@
 use huntsman_nn_core::NUM_INPUTS;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use spider_core::task::DataTypeDescriptor;
-use spider_core::task::TaskDescriptor;
-use spider_core::task::TaskGraph;
-use spider_core::task::TaskIndex;
-use spider_core::task::TaskInputOutputIndex;
-use spider_core::task::TdlContext;
-use spider_core::task::ValueTypeDescriptor;
+use spider_client::TaskGraph;
 
 use crate::nn::Neuron;
 use crate::nn::wiring;
@@ -74,6 +68,13 @@ impl NeuralNetwork {
     /// * [`TaskGraph::new`]'s errors.
     /// * [`TaskGraph::insert_task`]'s errors.
     pub fn to_task_graph(&self) -> anyhow::Result<TaskGraph> {
+        use spider_client::DataTypeDescriptor;
+        use spider_client::TaskDescriptor;
+        use spider_client::TaskIndex;
+        use spider_client::TaskInputOutputIndex;
+        use spider_client::TdlContext;
+        use spider_client::ValueTypeDescriptor;
+
         let float64 = DataTypeDescriptor::Value(ValueTypeDescriptor::float64());
         let mut graph = TaskGraph::new(None, None)?;
         let first_layer = &self.layers[0];
