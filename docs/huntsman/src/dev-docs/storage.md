@@ -20,8 +20,7 @@ password.
 ### jobs
 
 Each row stores a job's inputs, execution state, retry counts and results. The compressed
-[task graph][task-graph] stores the tasks, their dependencies and values. Storage tracks
-live task state and values in its in-memory job cache.
+[task graph][task-graph] defines the tasks and their dependencies.
 
 | Column                             | Type                | Nullable   | Default             | Keys and attributes              |
 |------------------------------------|---------------------|------------|---------------------|----------------------------------|
