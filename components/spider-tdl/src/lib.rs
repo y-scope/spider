@@ -38,6 +38,7 @@ pub use spider_core::types::io::TaskGraphInputBuilder;
 pub use spider_core::types::io::TaskGraphInputEntry;
 pub use spider_core::types::io::TaskGraphInputError;
 pub use spider_core::types::io::TaskOutput;
+#[cfg(any(test, feature = "test-utils"))]
 pub use spider_core::types::io::TaskOutputsError;
 #[cfg(feature = "derive")]
 pub use spider_tdl_derive::task;
