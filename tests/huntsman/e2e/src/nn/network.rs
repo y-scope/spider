@@ -4,13 +4,13 @@
 use huntsman_nn_core::NUM_INPUTS;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use spider_core::task::DataTypeDescriptor;
-use spider_core::task::TaskDescriptor;
-use spider_core::task::TaskGraph;
-use spider_core::task::TaskIndex;
-use spider_core::task::TaskInputOutputIndex;
-use spider_core::task::TdlContext;
-use spider_core::task::ValueTypeDescriptor;
+use spider_client::DataTypeDescriptor;
+use spider_client::TaskDescriptor;
+use spider_client::TaskGraph;
+use spider_client::TaskIndex;
+use spider_client::TaskInputOutputIndex;
+use spider_client::TdlContext;
+use spider_client::ValueTypeDescriptor;
 
 use crate::nn::Neuron;
 use crate::nn::wiring;

@@ -4,7 +4,7 @@
 //! output boundary into a Rust value.
 
 use serde::de::DeserializeOwned;
-use spider_core::types::io::TaskOutput;
+use spider_client::TaskOutput;
 
 /// Decodes a `MessagePack` [`TaskOutput`] payload into `T`.
 ///
@@ -30,8 +30,8 @@ mod tests {
     use serde::Deserialize;
     use serde::Serialize;
     use serde::de::DeserializeOwned;
-    use spider_core::types::io::TaskGraphInputBuilder;
-    use spider_core::types::io::TaskOutput;
+    use spider_client::TaskGraphInputBuilder;
+    use spider_client::TaskOutput;
 
     use super::decode_output;
 

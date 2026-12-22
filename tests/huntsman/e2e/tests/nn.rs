@@ -15,8 +15,8 @@ use huntsman_nn_core::NUM_INPUTS;
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
-use spider_core::types::io::TaskGraphInputBuilder;
-use spider_core::types::resource_group::ExternalResourceGroupCredentials;
+use spider_client::ExternalResourceGroupCredentials;
+use spider_client::TaskGraphInputBuilder;
 use tokio::task::JoinSet;
 
 #[tokio::test]

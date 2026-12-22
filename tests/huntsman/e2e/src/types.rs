@@ -1,9 +1,9 @@
 //! Public types shared across the end-to-end test driver.
 
-use spider_core::task::TaskGraph;
-use spider_core::types::io::TaskGraphInput;
-use spider_core::types::io::TaskOutput;
-use spider_core::types::resource_group::ExternalResourceGroupCredentials;
+use spider_client::ExternalResourceGroupCredentials;
+use spider_client::TaskGraph;
+use spider_client::TaskGraphInput;
+use spider_client::TaskOutput;
 
 /// The terminal outcome of a job returned from the test driver.
 pub enum TerminationResult {

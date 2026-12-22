@@ -462,7 +462,6 @@ dependencies = [
  "rmp-serde",
  "serde",
  "spider-client",
- "spider-core",
  "tokio",
  "tonic",
 ]
@@ -1051,7 +1050,6 @@ version = "0.1.0-dev"
 dependencies = [
  "rmp-serde",
  "serde",
- "spider-core",
  "spider-tdl",
 ]
 

@@ -10,9 +10,9 @@ use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use anyhow::Context;
+use spider_client::JobId;
+use spider_client::JobState;
 use spider_client::SpiderClient;
-use spider_core::job::JobState;
-use spider_core::types::id::JobId;
 use tokio::sync::OnceCell;
 use tokio::sync::RwLock;
 use tokio::sync::Semaphore;
