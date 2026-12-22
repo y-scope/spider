@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use anyhow::Context;
 use spider_client::JobId;
-use spider_client::JobState;
 use spider_client::SpiderClient;
 use tokio::sync::OnceCell;
 use tokio::sync::RwLock;
@@ -250,6 +249,8 @@ async fn poll_until_terminal(
     client: &SpiderClient,
     job_id: JobId,
 ) -> anyhow::Result<TerminationResult> {
+    use spider_client::JobState;
+
     const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
     loop {
