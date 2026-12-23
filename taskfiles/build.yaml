@@ -19,4 +19,4 @@ tasks:
       - "toolchains:rust"
     cmd: |-
       . "{{.G_RUST_TOOLCHAIN_ENV_FILE}}"
-      cargo build --release --all-features
+      cargo build --release

@@ -176,14 +176,15 @@ impl TreeStructure {
         nodes.into_iter()
     }
 
-    /// Checks the tree invariants in tests and debug builds (see [`Self::check_invariants`]).
+    /// Checks the tree invariants in unit tests, debug builds and builds with `test-hooks` (see
+    /// [`Self::check_invariants`]).
     ///
     /// # Errors
     ///
     /// ## Forwarded from calls
     ///
     /// * [`TreeStructure::check_invariants`]'s errors.
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
     pub(crate) fn debug_check_invariants(&self) -> Result<(), Violation> {
         self.check_invariants()
     }
@@ -194,8 +195,8 @@ impl TreeStructure {
     ///
     /// It visits every job of the tree twice, so it costs linear time in the number of jobs. It's
     /// meant only for the startup check of loaded trees (see
-    /// [`LoadedTree::check`](super::LoadedTree::check)) and for debug assertions (see
-    /// [`Self::debug_check_invariants`]), not for the committer's or a request's path.
+    /// [`LoadedTree::check`](super::LoadedTree::check)) and for per-round assertions (see
+    /// [`Self::debug_check_invariants`]).
     ///
     /// # Errors
     ///

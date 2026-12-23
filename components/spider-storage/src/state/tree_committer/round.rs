@@ -192,7 +192,7 @@ impl<
         for publication in publications {
             self.publish(publication).await?;
         }
-        #[cfg(any(test, debug_assertions))]
+        #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
         self.assert_invariants().await;
         Ok(())
     }
@@ -417,7 +417,7 @@ impl<
     /// # Panics
     ///
     /// Panics if any check fails.
-    #[cfg(any(test, debug_assertions))]
+    #[cfg(any(test, debug_assertions, feature = "test-hooks"))]
     async fn assert_invariants(&self) {
         if let Err(violation) = self.structure.debug_check_invariants() {
             panic!("the tree should keep its invariants after a round: {violation}");
