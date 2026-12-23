@@ -25,7 +25,6 @@ async-channel = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true }
 const_format = { workspace = true }
-dashmap = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true }
 spider-core = { workspace = true }
@@ -47,6 +46,7 @@ tracing = { workspace = true, features = ["attributes"] }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+dashmap = { workspace = true }
 rand = { workspace = true }
 rmp-serde = { workspace = true }
 serde_json = { workspace = true }
